@@ -39,7 +39,7 @@ httpcore==1.0.9
     # via httpx
 httptools==0.7.1
     # via uvicorn
-httpx==0.28.1
+httpx==0.29.0
     # via regaudit-fhe (pyproject.toml)
 hypothesis==6.168.5
     # via regaudit-fhe (pyproject.toml)
