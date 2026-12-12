@@ -213,6 +213,16 @@ def evaluate_evidence(
     """Verify ``report`` against ``trust_store``, then apply ``policy``.
 
     Accepted only if verification returns ``TRUSTED`` and every check of the policy holds.
+
+    Replay: verification runs first, with ``verification_policy`` as given. If that policy records replays
+    (``replay_mode="record"``), a report that passes verification is recorded before ``policy`` is applied, so it
+    is recorded even when ``policy`` then rejects it. Presenting it again, under this or any other policy that uses
+    the same replay store, gives ``NOT_TRUSTED``, and the decision does not say that the cause was a replay. To
+    evaluate a report without using it up, verify with ``replay_mode="check"`` and record only where the evidence
+    is relied on. With replay checking off (the default) the same report can be evaluated any number of times.
+
+    Time: ``now`` is used only for the policy's own checks (maximum age and future date). Verification uses the
+    clock of ``verification_policy``, which is the real clock by default. To evaluate at a fixed time, set both.
     """
     if not isinstance(policy, EvidencePolicy):
         raise TypeError("policy must be an EvidencePolicy; build one with parse_policy()")
