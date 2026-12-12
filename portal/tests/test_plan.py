@@ -916,6 +916,73 @@ def test_a_plan_file_whose_key_id_is_its_own_private_seed_is_refused(signer):
     assert caught.value.code == "secret_key_material"
 
 
+def _signer_whose_seed_starts(first_byte: int) -> rf.Signer:
+    """A signer with a fixed private seed, so that what its base64url form starts with does not depend on chance."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    private = Ed25519PrivateKey.from_private_bytes(bytes([first_byte]) + bytes(range(1, 32)))
+    return rf.Signer(
+        issuer="Northwind Ltd",
+        key_id="northwind-2026",
+        private_key=private,
+        public_key=private.public_key(),
+    )
+
+
+# 0xF8 and 0xFC make the first base64url character - and _. No key id may start with either, and one random seed in
+# 32 does: the form of a key id is checked only after the private-seed check, so such a seed is refused as what it is.
+_SEEDS_NO_KEY_ID_MAY_START_WITH = pytest.mark.parametrize(
+    ("first_byte", "first_character"), [(0xF8, "-"), (0xFC, "_")]
+)
+
+
+@_SEEDS_NO_KEY_ID_MAY_START_WITH
+def test_a_base64url_seed_that_no_key_id_may_start_with_is_still_refused_as_a_private_key(
+    first_byte, first_character
+):
+    signer = _signer_whose_seed_starts(first_byte)
+    value = base64.urlsafe_b64encode(_seed(signer)).decode().rstrip("=")
+    assert value[0] == first_character
+    request_body = plan_request([signer])
+    for member in ("key_id", "fingerprint"):
+        status, body = _send(_with(request_body, **{member: value}))
+        assert status == 422 and body["error"] == "secret_key_material", (member, body)
+        assert "private key of one of the public keys in this plan" in body["message"]
+        assert value not in json.dumps(body)
+    bad = json.loads(json.dumps(request_body))
+    bad["configuration"]["verifier_id"] = value
+    status, body = _send(bad)
+    assert status == 422 and body["error"] == "secret_key_material"
+    assert body["where"] == "configuration, verifier id" and value not in json.dumps(body)
+
+
+@_SEEDS_NO_KEY_ID_MAY_START_WITH
+def test_a_plan_file_whose_key_id_is_a_base64url_seed_no_key_id_may_start_with_is_refused_as_one(
+    first_byte, first_character
+):
+    signer = _signer_whose_seed_starts(first_byte)
+    value = base64.urlsafe_b64encode(_seed(signer)).decode().rstrip("=")
+    assert value[0] == first_character
+    content = json.loads(prepare_plan([signer]))
+    content["issuers"][0]["key_id"] = value
+    with pytest.raises(PlanProblem) as caught:
+        read_plan(crafted_plan(content))
+    assert caught.value.code == "secret_key_material" and value not in str(caught.value)
+
+
+def test_a_key_id_of_the_wrong_form_is_still_refused_for_its_form(signer, request_body):
+    """Moving the form check after the private-seed check refuses nothing less."""
+    for key_id in ("-northwind", "_northwind", ".northwind", "north..wind", "north/wind"):
+        status, body = _send(_with(request_body, key_id=key_id))
+        assert status == 422 and body["where"] == "issuer 1, key id", (key_id, body)
+        assert "A key id may use only" in body["message"]
+        content = json.loads(prepare_plan([signer]))
+        content["issuers"][0]["key_id"] = key_id
+        with pytest.raises(PlanProblem) as caught:
+            read_plan(crafted_plan(content))
+        assert caught.value.where == "issuer 1, key id", key_id
+
+
 def test_ids_that_only_look_like_secret_bytes_are_accepted(signer, request_body):
     """A key id derived from a key is hexadecimal or base64url, so its form alone cannot be refused."""
     import hashlib
