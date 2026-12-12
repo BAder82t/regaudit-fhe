@@ -124,7 +124,7 @@ A report will contain the public key that can check its own signature. Anyone ca
 ```json
 {
   "schema": "regaudit-fhe.report.v2",
-  "algorithm_version": "0.2.1",
+  "algorithm_version": "0.3.0",
   "primitive": "fairness",
   "backend": "plaintext",
   "result": { "demographic_parity_diff": 0.0, "equal_opportunity_diff": -0.333, "predictive_parity_diff": 0.5, "threshold_breached": true },

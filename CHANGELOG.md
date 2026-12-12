@@ -1,10 +1,11 @@
 # Changelog
 
-## 0.3.0 — unreleased
+## 0.3.0 — release candidate 1, frozen 2026-12-12 for outside review; not published
 
 AI-assisted engineering work; not an audit and no production assurance. Report formats, signed fields,
 canonicalisation and schemas are unchanged, apart from the additive `ai_run` primitive under Added. Default verification verdicts are unchanged, with the authorized exceptions under
-Changed, below. Release scope is undecided.
+Changed, below. Release scope: this candidate, frozen for outside review. It is not published until that review is done, and
+nothing in it is security-qualified before then.
 
 **Published v0.2.1 has none of these changes, including the storage refusals below, so do not assume it is protected.** See the advisories in [docs/advisories/](docs/advisories/). This section describes the experimental code from pull request #65, which is not independently security-qualified. v0.3.0 is unreleased and subject to security acceptance.
 

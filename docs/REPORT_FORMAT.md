@@ -11,7 +11,7 @@ An audit result is wrapped into a regulator-facing, signed JSON envelope.
 {
   "schema": "regaudit-fhe.report.v2",
   "schema_version": "regaudit-fhe.report.v2",
-  "algorithm_version": "0.2.1",
+  "algorithm_version": "0.3.0",
   "primitive": "fairness",
   "backend": "plaintext",
   "parameter_set": { "...": "..." },
