@@ -516,6 +516,16 @@ def _key_id(value: Any, where: str) -> str:
     return key_id
 
 
+def _key_id_forms(issuers: list[Issuer]) -> None:
+    """Check the form of every key id. Called only after :func:`_refuse_own_private_keys`.
+
+    A private seed pasted as a key id must be refused as a private key, whatever its first character. One base64url
+    seed in 32 starts with - or _, which no key id may, so checking the form first would refuse it with the wrong reason.
+    """
+    for number, issuer in enumerate(issuers, start=1):
+        _key_id(issuer.key_id, f"issuer {number}, key id")
+
+
 def _members(raw: Any, expected: set[str], what: str, where: str | None = None) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise PlanProblem(f"The {what} must be a JSON object.", where=where)
@@ -567,7 +577,8 @@ def _issuer(
     where = f"issuer {number}"
     found = _members(raw, members, "issuer", where)
     name = _text(found["issuer"], "issuer name", MAX_NAME, f"{where}, name")
-    key_id = _key_id(found["key_id"], f"{where}, key id")
+    # Only its length and characters here: its form is checked by _key_id_forms, after the private-seed check.
+    key_id = _text(found["key_id"], "key id", MAX_KEY_ID, f"{where}, key id")
     pem, fingerprint = public_key(found[key_member], f"{where}, public key")
     return Issuer(name, key_id, pem, fingerprint), found
 
@@ -657,6 +668,7 @@ def read_plan(data: bytes) -> Plan:
         for n, item in enumerate(_issuer_list(raw["issuers"]), start=1)
     ]
     _refuse_own_private_keys(issuers, _id_values(issuers, configuration, []))
+    _key_id_forms(issuers)
     plan = _checked(mode, issuers, configuration)
     if plan.content() != {k: v for k, v in raw.items() if k != "content_sha256"}:
         raise PlanProblem(
@@ -707,6 +719,7 @@ def read_request(data: bytes) -> tuple[Plan, list[dict[str, Any]]]:
         issuers.append(issuer)
         typed_values.append((f"issuer {number}, fingerprint", found["fingerprint"]))
     _refuse_own_private_keys(issuers, _id_values(issuers, configuration, typed_values))
+    _key_id_forms(issuers)
     for number, (issuer, item) in enumerate(zip(issuers, raw["issuers"], strict=True), start=1):
         typed = typed_fingerprint(item["fingerprint"], f"issuer {number}, fingerprint")
         checks.append(_check_row(number, issuer, typed))
