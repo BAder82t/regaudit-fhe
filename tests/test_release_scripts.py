@@ -6,6 +6,7 @@ import base64
 import hashlib
 import importlib.util
 import io
+import re
 import tarfile
 import zipfile
 from pathlib import Path
@@ -235,11 +236,73 @@ def test_an_sdist_with_a_symlink_member_is_refused(tmp_path):
     assert _run(_root(tmp_path), _dist(tmp_path, sdist={"extra": evil})) == 1
 
 
-def test_the_real_repository_is_a_consistent_development_build():
-    versions = M.source_versions(SCRIPT.parents[1])
-    assert versions["pyproject.toml"] == versions["regaudit_fhe/__init__.py"]
-    assert M.DEV_VERSION.match(versions["pyproject.toml"])
-    assert M.STRICT_TAG.match("v" + versions["regaudit_fhe/reports.py"])
+def _recorded_releases(root: Path) -> list[tuple[int, ...]]:
+    """The versions with a release record in docs/releases (RELEASE_X.Y.Z_RECORD.md), oldest first."""
+    found = []
+    for record in (root / "docs" / "releases").glob("RELEASE_*_RECORD.md"):
+        match = re.fullmatch(r"RELEASE_([0-9]+\.[0-9]+\.[0-9]+)_RECORD\.md", record.name)
+        if match:
+            found.append(tuple(int(part) for part in match.group(1).split(".")))
+    return sorted(found)
+
+
+def _consistency_problem(versions: dict[str, str], released: list[tuple[int, ...]]) -> str | None:
+    """Between releases the source is a .devN build whose signed report line is a release. A release commit has one
+    strict X.Y.Z version in all three places, newer than every recorded release, so a source build can never pass
+    for a version that was already published."""
+    version = versions["pyproject.toml"]
+    lib = versions["regaudit_fhe/reports.py"]
+    if version != versions["regaudit_fhe/__init__.py"]:
+        return "pyproject.toml and __init__.py disagree"
+    if not M.STRICT_TAG.match("v" + lib):
+        return "the signed report line (LIB_VERSION) is not a release version"
+    if M.DEV_VERSION.match(version):
+        return None
+    if not M.STRICT_TAG.match("v" + version):
+        return f"{version!r} is neither a .devN build nor a strict X.Y.Z release"
+    if lib != version:
+        return "a release must sign its own version as LIB_VERSION"
+    if not released or tuple(int(part) for part in version.split(".")) <= released[-1]:
+        return f"{version} is not newer than every recorded release"
+    return None
+
+
+def test_the_real_repository_is_a_consistent_development_build_or_a_new_release():
+    root = SCRIPT.parents[1]
+    assert _consistency_problem(M.source_versions(root), _recorded_releases(root)) is None
+
+
+@pytest.mark.parametrize(
+    ("pyproject", "init", "lib", "why"),
+    [
+        ("0.2.1", "0.2.1", "0.2.1", "not newer"),  # a source build passing for the published 0.2.1
+        ("0.2.0", "0.2.0", "0.2.0", "not newer"),
+        ("0.3.0rc1", "0.3.0rc1", "0.3.0rc1", "report line"),  # the schemas cannot sign it
+        ("0.3.0", "0.3.0", "0.2.1", "its own version"),
+        ("0.3.0", "0.3.1", "0.3.0", "disagree"),
+        ("0.3.0.dev0", "0.3.0.dev0", "0.3.0.dev0", "report line"),
+    ],
+)
+def test_the_consistency_rule_refuses_what_it_must(pyproject, init, lib, why):
+    versions = {
+        "pyproject.toml": pyproject,
+        "regaudit_fhe/__init__.py": init,
+        "regaudit_fhe/reports.py": lib,
+    }
+    problem = _consistency_problem(versions, [(0, 1, 1), (0, 2, 0), (0, 2, 1)])
+    assert problem is not None and why in problem
+
+
+@pytest.mark.parametrize(
+    ("version", "lib"), [("0.3.0.dev0", "0.2.1"), ("0.3.0", "0.3.0"), ("1.0.0", "1.0.0")]
+)
+def test_the_consistency_rule_accepts_a_dev_build_and_a_new_release(version, lib):
+    versions = {
+        "pyproject.toml": version,
+        "regaudit_fhe/__init__.py": version,
+        "regaudit_fhe/reports.py": lib,
+    }
+    assert _consistency_problem(versions, [(0, 1, 1), (0, 2, 0), (0, 2, 1)]) is None
 
 
 DEV_WHEEL = {"version": "0.1.1.dev0", "init": "0.1.1.dev0", "lib": "0.1.0"}

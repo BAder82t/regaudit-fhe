@@ -731,7 +731,7 @@
     "test_receipt_sha256_tamper_fails_verification": "33e9827b5d21b41e1182c8fa83de7435a4440788e62e83d9c7c84ce6dc73dfec",
     "test_registered_issuer_accepted_when_trusted_keys_supplied": "07cd200ba962ccbf75987ff7268c6e05251139cc061c8ef08d3d07b5632375bf",
     "test_result_field_tamper_breaks_sha256": "3287bc75bf843d6d21264c15579e57122a1d7dbea124110d56f62122fbb13122",
-    "test_schema_field_must_be_recognised_v1": "58da23bfc2714b2ef4f1263a08706219b7e1907d947b1ff99f0bf89abb48f4a8",
+    "test_schema_field_must_be_recognised_v1": "39ccad4555d45d147e930b1f7f974ba2146a2a4575c5649d4030407808408706",
     "test_signature_b64_invalid_base64_fails_gracefully": "624638bdf3300650f024ea0b682d9ead4a94e72f00532271e2b19be0b35a86bc",
     "test_signature_block_swap_with_other_envelope_fails": "2f0814db38f0f9456b886d7a19979b6ba3a9e541b5d099cafb35302c48309eb7",
     "test_unknown_schema_version_does_not_match_signature": "ac9c8530a94b637a62f2311b905fd14b9eae247c1005a679834864247296e597",
@@ -765,7 +765,7 @@
   "tests/test_envelope_signatures.py": {
    "functions": {
     "test_canonical_json_is_byte_stable": "83e7e726a0001b9aeee5dd90e396a9882f52ce9e8d8f5b4ee9227a5cd938cb06",
-    "test_envelope_carries_full_security_block": "26cd5feb86ec631f3808b55e67d6d0360f4cd5b10faa4926c02e374c7858e1da",
+    "test_envelope_carries_full_security_block": "bffb2f83bfeaff2b0f7254d33f1906f5234d35b459ea552e558222b997af8636",
     "test_envelope_round_trips_through_json": "fb2cc991621901c5af5c19b6780a90f2d4c2c1993597ed87c536e311f730a8ce",
     "test_input_commitments_record_all_inputs": "75f1628e697ef475949eba06ebfcb274ba1a753361d268068d5d07401b629bbe",
     "test_optional_timestamp_block_is_attached_but_not_signed_or_verified": "48b6264b0f5ab5889f1b7799ed00c4a2a1d4577a9ce84b59f8afc7351065dcf9",
