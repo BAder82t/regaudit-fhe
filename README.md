@@ -165,6 +165,14 @@ The 0.1.1 and 0.2.0 release records use wording about review ("waived") that can
 | [Development](https://github.com/BAder82t/regaudit-fhe/blob/master/docs/DEVELOPMENT.md), [Examples](https://github.com/BAder82t/regaudit-fhe/blob/master/examples/README.md) | Install options, code layout, runnable flows. |
 | [Changelog](https://github.com/BAder82t/regaudit-fhe/blob/master/CHANGELOG.md), [Security](https://github.com/BAder82t/regaudit-fhe/blob/master/SECURITY.md) | Changes, and how to report a vulnerability. |
 
+## Related VaultBytes projects
+
+- [fairlearn-fhe](https://github.com/BAder82t/fairlearn-fhe): Fairlearn metrics on encrypted predictions.
+- [BHDR](https://github.com/BAder82t/bhdr-encrypted-shap): Kernel SHAP regression under CKKS, with its paper.
+- [FHE Oracle](https://github.com/BAder82t/fhe-oracle-oss): searches for inputs where an encrypted program diverges from its plaintext reference.
+
+All projects are listed in the [VaultBytes open-source index](https://github.com/BAder82t/vaultbytes-oss).
+
 ## License
 
 Maintained by **VaultBytes Innovations Ltd**. **Dual-licensed**: AGPL-3.0-or-later (default, see [LICENSE](https://github.com/BAder82t/regaudit-fhe/blob/master/LICENSE)) or the **VaultBytes Commercial License** for deployments where AGPL is not workable (see [LICENSE-COMMERCIAL.md](https://github.com/BAder82t/regaudit-fhe/blob/master/LICENSE-COMMERCIAL.md), contact **b@vaultbytes.com**). Contributions are not accepted, see [CONTRIBUTING.md](https://github.com/BAder82t/regaudit-fhe/blob/master/CONTRIBUTING.md).
