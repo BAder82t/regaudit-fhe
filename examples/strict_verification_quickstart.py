@@ -1,6 +1,7 @@
 """Quick start: create, sign and STRICTLY verify an audit report, on synthetic data.
 
-Needs only ``pip install regaudit-fhe``. Nothing is read from the repository, so it runs
+Needs only ``pip install regaudit-fhe``, version 0.3.0 or later (0.2.1 has no
+``regaudit_fhe.claim_labels``). Nothing is read from the repository, so it runs
 from an installed wheel in any directory::
 
     python strict_verification_quickstart.py [--out DIR]
