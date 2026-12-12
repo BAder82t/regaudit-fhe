@@ -58,7 +58,7 @@ result = rf.verify_report(rf.parse_envelope(text), policy)
 print(result.accepted, result.trust_status, result.blocking_reasons)
 ```
 
-The [command line](https://github.com/BAder82t/regaudit-fhe/blob/master/docs/CLI.md) does the same thing, and [this example](https://github.com/BAder82t/regaudit-fhe/blob/master/examples/strict_verification_quickstart.py) also shows forged and tampered reports.
+The [command line](https://github.com/BAder82t/regaudit-fhe/blob/master/docs/CLI.md) does the same thing, and [this example](https://github.com/BAder82t/regaudit-fhe/blob/master/examples/strict_verification_quickstart.py) also shows forged and tampered reports. The example needs regaudit-fhe 0.3.0 or later: with 0.2.1 it stops at `import regaudit_fhe.claim_labels`. A source install of this repository has that module, see [Installing and developing](https://github.com/BAder82t/regaudit-fhe/blob/master/docs/DEVELOPMENT.md).
 
 ## Evidence Verification Portal (experimental)
 
