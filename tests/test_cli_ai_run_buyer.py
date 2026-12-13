@@ -379,13 +379,13 @@ def test_evaluate_without_store_notices_for_an_enrolled_store(capsys, buyer):
 
 
 def test_evaluate_answers_3_when_verification_is_not_possible(capsys, buyer, monkeypatch):
-    from regaudit_fhe import evidence_policy
     from regaudit_fhe.verification import VerificationUnavailable
 
     def unavailable(*_a, **_k):
         raise VerificationUnavailable("replay store gone")
 
-    monkeypatch.setattr(evidence_policy, "evaluate_evidence", unavailable)
+    # evaluate imports evaluate_evidence when it runs, so patching the module attribute reaches it.
+    monkeypatch.setattr("regaudit_fhe.evidence_policy.evaluate_evidence", unavailable)
     code, out, err = _evaluate(capsys, buyer, buyer.report, buyer.policy)
     assert code == 3
     assert out == ""

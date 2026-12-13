@@ -425,7 +425,7 @@
     "test_an_empty_verifier_id_is_a_usage_error": "9e5bcacae0c5cb3997c68bed253cd1d33c146a5860213f4f63a4d28399858945",
     "test_an_unknown_primitive_is_a_usage_error_and_nothing_is_written": "7ff9f72d0ad098d32d8c2b5b8679949f6f01c8ff62696f58f8b9c4a3763493f8",
     "test_evaluate_accepts_a_trusted_report_that_meets_the_policy": "2e9a4b14f78ea0c353ccad0f9f53a94d874938574094f815b7291185c04f41f2",
-    "test_evaluate_answers_3_when_verification_is_not_possible": "320777cade5e1b93214692437abe28284707b624318404fa6f666c9917119307",
+    "test_evaluate_answers_3_when_verification_is_not_possible": "9588c604822add94895f824986f96a9486e8b166631f630b87441739ad686e0c",
     "test_evaluate_checks_the_audience_only_with_a_verifier_id": "0f822db453ed4eb525a1e5b0726769048742eee797d9d9119c9c29b3e629d644",
     "test_evaluate_has_no_replay_or_profile_option": "48555853e4edaaf2ba2e5850807be06a4f9387f13ac930d9b5db283df9259825",
     "test_evaluate_needs_all_three_files": "01edade491af3eeebe984e4edda7f5c5e1fad49095464432d1d6f7615f18ff82",

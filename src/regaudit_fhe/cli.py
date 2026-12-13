@@ -1028,7 +1028,7 @@ EVALUATE_NOTICE = (
     "is the only age limit. Where the evidence is relied on, also run 'regaudit-fhe verify' with the --profile and "
     "--replay-mode you need.\n"
 )
-NOT_TRUSTED_HINT = (
+REFUSED_BEFORE_POLICY_HINT = (
     "not accepted: NOT_TRUSTED. Verification refused the report before the policy was applied. Run "
     "'regaudit-fhe verify' on the same report with the same --trusted-keys to see why.\n"
 )
@@ -1091,7 +1091,7 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
     payload["policy_sha256"] = hashlib.sha256(policy_bytes).hexdigest()
     print(json.dumps(payload, indent=2))
     if "NOT_TRUSTED" in decision.reasons:
-        sys.stderr.write(NOT_TRUSTED_HINT)
+        sys.stderr.write(REFUSED_BEFORE_POLICY_HINT)
     sys.stderr.write(EVALUATE_NOTICE)
     return 0 if decision.accepted else 1
 
