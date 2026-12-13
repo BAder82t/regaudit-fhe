@@ -36,6 +36,7 @@ from ._keys import spki_fingerprint
 from ._provenance import CONTRADICTION, UNVERIFIABLE
 from ._provenance import check_provenance as _check_provenance
 from ._time import parse_rfc3339
+from .ai_run_v2 import AiRunStatementV2, AiRunV2View, statement_view, verify_statement_signature
 from .canonical import CanonicalError, decode_canonical_b64
 from .replay import (
     SCOPE_LOCAL_PERSISTENT,
@@ -460,7 +461,7 @@ def _history_state(
 
 
 def _evaluate_timestamps(
-    env: AuditEnvelope | AuditEnvelopeV2, policy: VerificationPolicy, now: datetime
+    env: AuditEnvelope | AuditEnvelopeV2 | AiRunV2View, policy: VerificationPolicy, now: datetime
 ) -> tuple[str, TimestampEvidence | None]:
     """Timestamp status and the earliest verified evidence.
 
@@ -505,13 +506,35 @@ def _evaluate_timestamps(
 # ---------------------------------------------------------------------------
 
 
-def _is_untrusted_object(env: AuditEnvelope | AuditEnvelopeV2) -> bool:
+def _is_untrusted_statement(env: AiRunStatementV2) -> bool:
+    """The same question for an ``ai_run`` v2 envelope: exactly the class, bytes that are ``bytes``, plain strings."""
+    if {f.name for f in dataclass_fields(env)} != set(vars(env)):
+        return True
+    if type(env.payload) is not bytes or type(env.signature) is not bytes:
+        return True
+    if type(env.keyid) is not str or type(env.payload_type) is not str:
+        return True
+    if type(env.timestamps) is not tuple:
+        return True
+    try:
+        for item in env.timestamps:
+            if type(item) is not dict:
+                return True
+            _assert_plain_json(item)
+    except (EnvelopeFormatError, RecursionError):
+        return True
+    return False
+
+
+def _is_untrusted_object(env: AuditEnvelope | AuditEnvelopeV2 | AiRunStatementV2) -> bool:
     """Whether this object could answer the verifier's questions in its own way.
 
     Every field must be exactly what a JSON parser produces, so a ``str`` subclass cannot answer a comparison, and the object
     exactly the envelope class with nothing added to it, so a subclass or an instance attribute cannot replace what is signed.
     ``object.__setattr__`` and other malicious code in this process are outside what this library can guarantee.
     """
+    if type(env) is AiRunStatementV2:
+        return _is_untrusted_statement(env)
     if type(env) is not AuditEnvelope and type(env) is not AuditEnvelopeV2:
         return True
     fields = dataclass_fields(env)
@@ -525,7 +548,9 @@ def _is_untrusted_object(env: AuditEnvelope | AuditEnvelopeV2) -> bool:
     return False
 
 
-def verify(env: AuditEnvelope | AuditEnvelopeV2, policy: VerificationPolicy) -> VerificationResult:
+def verify(
+    env: AuditEnvelope | AuditEnvelopeV2 | AiRunStatementV2, policy: VerificationPolicy
+) -> VerificationResult:
     """Verify an envelope under ``policy``; fail closed on every doubt.
 
     Raises :class:`VerificationUnavailable` when there is no trust material and
@@ -540,12 +565,27 @@ def verify(env: AuditEnvelope | AuditEnvelopeV2, policy: VerificationPolicy) -> 
     :func:`regaudit_fhe.report_v2.parse_envelope_strict` and set ``check_provenance=True``.
     """
     now = _aware_now(policy)
-    v2 = isinstance(env, AuditEnvelopeV2)
+    statement_v2 = isinstance(env, AiRunStatementV2)
+    v2 = isinstance(env, AuditEnvelopeV2) or statement_v2
     if not v2 and not isinstance(env, AuditEnvelope):
-        raise TypeError("verify() expects an AuditEnvelope or AuditEnvelopeV2")
-    fmt = "v2" if v2 else "v1"
+        raise TypeError("verify() expects an AuditEnvelope, AuditEnvelopeV2 or AiRunStatementV2")
+    fmt = "ai-run.v2" if statement_v2 else ("v2" if v2 else "v1")
     store = policy.trust_store
-    if policy.profile != "development" and _is_untrusted_object(env):
+    view: AiRunV2View | None = None
+    malformed = policy.profile != "development" and _is_untrusted_object(env)
+    if isinstance(env, AiRunStatementV2):
+        if store is None:
+            raise VerificationUnavailable(
+                "an ai_run v2 statement carries no key: verifying it needs a trust store"
+            )
+        # In every profile: the fields are read again from the signed bytes, so a hand-built object has no say.
+        malformed = _is_untrusted_object(env)
+        if not malformed:
+            try:
+                view = statement_view(env)
+            except (EnvelopeFormatError, CanonicalError, ValueError, TypeError, RecursionError):
+                malformed = True
+    if malformed:
         # Before any field is read: nothing about this object can be believed or repeated.
         return VerificationResult(
             trust_status=INVALID,
@@ -590,54 +630,76 @@ def verify(env: AuditEnvelope | AuditEnvelopeV2, policy: VerificationPolicy) -> 
             blocking.append(code)
 
     # ----- identity and integrity ------------------------------------------
-    receipt = env.receipt if isinstance(env.receipt, dict) else {}
-    if isinstance(env, AuditEnvelopeV2):
-        key_id: Any = env.key_id
+    # ``src`` is what the later steps read: the envelope itself, or for ai_run v2 the fields re-read from its
+    # signed payload.
+    src: AuditEnvelope | AuditEnvelopeV2 | AiRunV2View
+    entry: KeyEntry | None
+    embedded_pem = ""
+    if view is not None:
+        # ai_run v2: the key id is inside the signed predicate and the key comes only from the trust store. The
+        # DSSE keyid hint is not used. The signature covers the exact payload bytes, so there is no separate
+        # digest to compare.
+        src = view
+        key_id: Any = view.key_id
+        entry = store.entry(key_id) if store is not None else None
+        sha_ok = True
+        sig_ok = entry is not None and verify_statement_signature(entry.public_key_pem, view)
+        if entry is not None and not sig_ok:
+            block("SIGNATURE_INVALID")
     else:
-        key_id = receipt.get("key_id", "")
-    if not isinstance(key_id, str):
-        key_id = ""
-        block("MALFORMED_ENVELOPE")
-    embedded_pem = receipt.get("public_key_pem")
-    embedded_pem = embedded_pem if isinstance(embedded_pem, str) else ""
-    sig_b64 = receipt.get("signature_b64")
-    sig_b64 = sig_b64 if isinstance(sig_b64, str) else ""
-
-    signing_input: bytes | None
-    try:
+        if not isinstance(
+            env, AuditEnvelope | AuditEnvelopeV2
+        ):  # pragma: no cover - returned above
+            raise TypeError("an ai_run v2 statement without a view")
+        src = env
+        receipt = env.receipt if isinstance(env.receipt, dict) else {}
         if isinstance(env, AuditEnvelopeV2):
-            signing_input = env.signing_input()
+            key_id = env.key_id
         else:
-            signing_input = canonical_json(env.signed_body())
-    except (CanonicalError, TypeError, ValueError):
-        signing_input = None
-        block("MALFORMED_ENVELOPE")
+            key_id = receipt.get("key_id", "")
+        if not isinstance(key_id, str):
+            key_id = ""
+            block("MALFORMED_ENVELOPE")
+        embedded = receipt.get("public_key_pem")
+        embedded_pem = embedded if isinstance(embedded, str) else ""
+        sig_b64 = receipt.get("signature_b64")
+        sig_b64 = sig_b64 if isinstance(sig_b64, str) else ""
 
-    sha_ok = signing_input is not None and sha256_hex(signing_input) == receipt.get("sha256")
-    if not sha_ok:
-        block("HASH_MISMATCH")
-
-    entry: KeyEntry | None = store.entry(key_id) if store is not None else None
-    registered_pem = entry.public_key_pem if entry is not None else None
-    verify_pem = registered_pem if store is not None else embedded_pem
-
-    sig_ok = False
-    if signing_input is not None and sig_b64 and verify_pem:
+        signing_input: bytes | None
         try:
-            sig_ok = bool(verify_signature(verify_pem, signing_input, sig_b64))
-        except Exception:
-            sig_ok = False
-    if (store is None or entry is not None) and not sig_ok:
-        block("SIGNATURE_INVALID")
+            if isinstance(env, AuditEnvelopeV2):
+                signing_input = env.signing_input()
+            else:
+                signing_input = canonical_json(env.signed_body())
+        except (CanonicalError, TypeError, ValueError):
+            signing_input = None
+            block("MALFORMED_ENVELOPE")
+
+        sha_ok = signing_input is not None and sha256_hex(signing_input) == receipt.get("sha256")
+        if not sha_ok:
+            block("HASH_MISMATCH")
+
+        entry = store.entry(key_id) if store is not None else None
+        registered_pem = entry.public_key_pem if entry is not None else None
+        verify_pem = registered_pem if store is not None else embedded_pem
+
+        sig_ok = False
+        if signing_input is not None and sig_b64 and verify_pem:
+            try:
+                sig_ok = bool(verify_signature(verify_pem, signing_input, sig_b64))
+            except Exception:
+                sig_ok = False
+        if (store is None or entry is not None) and not sig_ok:
+            block("SIGNATURE_INVALID")
     integrity_valid = sha_ok and sig_ok
 
     # ----- chronology --------------------------------------------------------
     try:
-        issued: datetime | None = parse_rfc3339(env.issued_at)
+        issued: datetime | None = parse_rfc3339(src.issued_at)
     except ValueError:
         issued = None
         block("MALFORMED_ENVELOPE")  # an unreadable issue time cannot be reasoned about
-    ts_status, evidence = _evaluate_timestamps(env, policy, now)
+    ts_status, evidence = _evaluate_timestamps(src, policy, now)
     if evidence is not None:
         chronology = CHRONOLOGY_AUTHENTICATED
     elif issued is not None:
@@ -649,8 +711,9 @@ def verify(env: AuditEnvelope | AuditEnvelopeV2, policy: VerificationPolicy) -> 
         note("LEGACY_V1_FORMAT")
     if store is not None and store.storage_problem is not None:  # a strict profile never gets here
         note("TRUST_STORE_STORAGE_UNSAFE")
-    if policy.check_provenance:
-        prov_status, _ = _check_provenance(env)
+    if policy.check_provenance and isinstance(src, AuditEnvelope | AuditEnvelopeV2):
+        # An ai_run v2 statement makes no claim about an FHE backend or parameter set.
+        prov_status, _ = _check_provenance(src)
         if prov_status == CONTRADICTION:
             block("PROVENANCE_CONTRADICTION")
         elif prov_status == UNVERIFIABLE:
@@ -663,14 +726,18 @@ def verify(env: AuditEnvelope | AuditEnvelopeV2, policy: VerificationPolicy) -> 
         "signed_not_after": signed_not_after,
         "timestamp_status": ts_status,
         "trust_store_as_of": store.as_of.isoformat() if store and store.as_of else None,
-        "issuer": env.issuer,
+        "issuer": src.issuer,
         "key_id": key_id,
-        "primitive": env.primitive,
-        "issued_at": env.issued_at,
-        "regulations": tuple(env.regulations),
-        "parameter_set_hash": env.parameter_set_hash,
-        "deployment_id": env.deployment_id if isinstance(env, AuditEnvelopeV2) else None,
-        "audit_run_id": env.audit_run_id if isinstance(env, AuditEnvelopeV2) else None,
+        "primitive": src.primitive,
+        "issued_at": src.issued_at,
+        "regulations": tuple(src.regulations),
+        "parameter_set_hash": src.parameter_set_hash,
+        "deployment_id": src.deployment_id
+        if isinstance(src, AuditEnvelopeV2 | AiRunV2View)
+        else None,
+        "audit_run_id": src.audit_run_id
+        if isinstance(src, AuditEnvelopeV2 | AiRunV2View)
+        else None,
     }
 
     # ----- no trust material: development self-signed check ------------------
@@ -700,12 +767,12 @@ def verify(env: AuditEnvelope | AuditEnvelopeV2, policy: VerificationPolicy) -> 
         key_status = "unknown"
     else:
         key_status = entry.status
-        if _norm_pem(entry.public_key_pem) != _norm_pem(embedded_pem):
+        if view is None and _norm_pem(entry.public_key_pem) != _norm_pem(embedded_pem):
             block("KEY_EMBEDDED_MISMATCH")
             identity_ok = False
-        if isinstance(env, AuditEnvelopeV2):
+        if isinstance(src, AuditEnvelopeV2 | AiRunV2View):
             try:
-                fingerprint_ok = env.public_key_fingerprint == spki_fingerprint(
+                fingerprint_ok = src.public_key_fingerprint == spki_fingerprint(
                     entry.public_key_pem
                 )
             except ValueError:
@@ -713,23 +780,24 @@ def verify(env: AuditEnvelope | AuditEnvelopeV2, policy: VerificationPolicy) -> 
             if not fingerprint_ok:
                 block("FINGERPRINT_MISMATCH")
                 identity_ok = False
-        if entry.issuer is not None and env.issuer != entry.issuer:
+        if entry.issuer is not None and src.issuer != entry.issuer:
             block("ISSUER_MISMATCH")
             identity_ok = False
         if entry.deployments is not None and (
-            not isinstance(env, AuditEnvelopeV2) or env.deployment_id not in entry.deployments
+            not isinstance(src, AuditEnvelopeV2 | AiRunV2View)
+            or src.deployment_id not in entry.deployments
         ):
             block("DEPLOYMENT_NOT_ALLOWED")
             identity_ok = False
         # An unscoped entry means "every audit primitive". Issuer statements (ai_run) are a different kind
         # of claim and need the entry to name them.
         if (
-            isinstance(env.primitive, str)
-            and env.primitive in STATEMENT_PRIMITIVES
-            and (entry.primitives is None or env.primitive not in entry.primitives)
+            isinstance(src.primitive, str)
+            and src.primitive in STATEMENT_PRIMITIVES
+            and (entry.primitives is None or src.primitive not in entry.primitives)
         ) or (
             entry.primitives is not None
-            and (not isinstance(env.primitive, str) or env.primitive not in entry.primitives)
+            and (not isinstance(src.primitive, str) or src.primitive not in entry.primitives)
         ):
             # A report.v1 is not type-checked on parse: an unhashable primitive must be refused,
             # not raise TypeError out of the engine.
@@ -737,7 +805,7 @@ def verify(env: AuditEnvelope | AuditEnvelopeV2, policy: VerificationPolicy) -> 
             identity_ok = False
         if (
             entry.parameter_set_pin is not None
-            and entry.parameter_set_pin != env.parameter_set_hash
+            and entry.parameter_set_pin != src.parameter_set_hash
         ):
             block("PIN_MISMATCH")
             identity_ok = False
@@ -767,7 +835,7 @@ def verify(env: AuditEnvelope | AuditEnvelopeV2, policy: VerificationPolicy) -> 
     # ----- format, audience, freshness ---------------------------------------
     if not v2 and not policy.legacy_v1_allowed:
         block("LEGACY_V1_FORMAT")
-    audience = env.audience if isinstance(env, AuditEnvelopeV2) else None
+    audience = src.audience if isinstance(src, AuditEnvelopeV2 | AiRunV2View) else None
     if audience is not None:
         if policy.verifier_id is not None:
             if policy.verifier_id not in audience:
@@ -795,7 +863,7 @@ def verify(env: AuditEnvelope | AuditEnvelopeV2, policy: VerificationPolicy) -> 
     replay_durable: bool | None = None
     if policy.replay_mode != "off" and not blocking:
         consumption, replay_scope, replay_durable = _apply_replay(
-            env,
+            src,
             policy,
             now,
             max_age=max_age,
@@ -899,7 +967,7 @@ def _apply_key_lifecycle(
 
 
 def _apply_replay(
-    env: AuditEnvelope | AuditEnvelopeV2,
+    env: AuditEnvelope | AuditEnvelopeV2 | AiRunV2View,
     policy: VerificationPolicy,
     now: datetime,
     *,
@@ -909,7 +977,7 @@ def _apply_replay(
     note: Callable[[str], None],
     block: Callable[[str], None],
 ) -> tuple[str, str, bool | None]:
-    if not isinstance(env, AuditEnvelopeV2):
+    if not isinstance(env, AuditEnvelopeV2 | AiRunV2View):
         # v1 has no audit_run_id, so it cannot be replay-checked.
         (note if policy.profile == "development" else block)("REPLAY_ID_MISSING")
         return CONSUMPTION_NOT_CHECKED, "NONE", None

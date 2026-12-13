@@ -6,9 +6,9 @@ Version: 2.0.0-draft
 
 Predicate Name: ai-run
 
-> **Status: draft.** Nothing in regaudit-fhe produces or verifies this predicate yet, and it is in no release.
-> Fields and rules may still change before the first release that implements it. The `ai_run` format that
-> regaudit-fhe produces today is v1: a `regaudit-fhe.report.v2` envelope with `primitive` `ai_run` (see
+> **Status: draft.** regaudit-fhe can produce and verify this predicate (`regaudit_fhe.ai_run_v2`), but it is in
+> no release. Fields and rules may still change before the first release that includes it. The `ai_run` format
+> in the 0.3.0 candidate is v1: a `regaudit-fhe.report.v2` envelope with `primitive` `ai_run` (see
 > [Changelog and migrations](#changelog-and-migrations)).
 
 ## Purpose
@@ -80,15 +80,17 @@ Rules, in addition to DSSE:
 2. `signatures` MUST have exactly one entry. One statement has one issuer. Co-signing may come in a later version.
 3. `sig` is pure Ed25519 (RFC 8032) over `PAE(payloadType, payload)`, where `payload` is the decoded bytes. It
    decodes to exactly 64 bytes.
-4. `keyid` is an unsigned hint. A producer sets it to the predicate's `keyId`. A verifier MAY use it to choose
-   which key to try first, and MUST NOT accept or refuse a statement because of it.
+4. `keyid` is an unsigned hint. A producer sets it to the predicate's `keyId`. If present it MUST be a string, as
+   in DSSE, and an envelope with any other `keyid` is malformed. A verifier MUST NOT accept or refuse a statement
+   because of the string's value. regaudit-fhe does not use it: the key is the one the predicate names.
 5. Producers SHOULD write standard base64 with padding. Verifiers MUST accept standard and URL-safe base64, as
    DSSE requires. The file's own hash is therefore not a stable identifier; use the sealed digest below.
 6. The envelope carries no public key. The verifier takes the key from its trust store.
 7. The envelope file is UTF-8 JSON of at most 4 MiB, with no byte order mark and no duplicate keys.
 8. `regauditTimestamps` is optional and holds at most 8 entries. Each entry has exactly `issuer` (1 to 256
-   characters), `tokenB64` (base64 of an RFC 3161 `TimeStampToken`) and `issuedAt` (RFC 3339). These fields are
-   not signed. A token counts only if the verifier's pinned timestamp verifier accepts it, following
+   characters), `tokenB64` (standard base64 with padding, in canonical form, of an RFC 3161 `TimeStampToken`)
+   and `issuedAt` (RFC 3339). These fields are not signed. A token counts only if the verifier's pinned
+   timestamp verifier accepts it, following
    [TRUST_SPEC.md section 5.2](../../../TRUST_SPEC.md#52-token-format-and-verification), and its message imprint is
    the sealed digest:
 
@@ -221,25 +223,28 @@ Two claims for the same `metric` are allowed only if their `dataset` differs. A 
 This is how regaudit-fhe will verify the predicate. Other consumers may check less, but then their result is not
 regaudit-fhe's `TRUSTED`.
 
-1. Read the envelope under the rules in [Envelope](#envelope). Any failure is `MALFORMED_ENVELOPE`.
-2. Take as candidate keys the trust-store keys whose entry allows the primitive `ai_run`, with the key named by
-   `keyid` first if there is one. Verify the signature over the PAE bytes with each until one verifies. If none
-   does, the result is `SIGNATURE_INVALID`. Retired and compromised keys are candidates here; step 5 decides
-   whether their signature is acceptable.
-3. Parse the verified payload bytes under [Parsing Rules](#parsing-rules) and check every field in
-   [Fields](#fields). Any failure is `MALFORMED_ENVELOPE`.
-4. Bind the identity: `keyId` must be the id of the key that verified (`KEY_EMBEDDED_MISMATCH`),
-   `publicKeyFingerprint` must be its fingerprint (`FINGERPRINT_MISMATCH`), `issuer` must be the entry's issuer
-   (`ISSUER_MISMATCH`), and `deploymentId` must be allowed by the entry (`DEPLOYMENT_NOT_ALLOWED`).
-5. Apply the same steps as for every `report.v2`, in the same order: key lifecycle, timestamp policy (over the
-   sealed digest above), audience, maximum age and future dates (from `issuedAt`), and replay last, using
-   (`keyId`, `auditRunId`). The reason codes are the existing ones.
+1. Read the envelope under the rules in [Envelope](#envelope), and parse the statement from the decoded payload
+   bytes under [Parsing Rules](#parsing-rules) and [Fields](#fields). Any failure is `MALFORMED_ENVELOPE`
+   (`verify_trusted` reports it as `MALFORMED_REPORT`). The statement is read once, from the same bytes whose
+   signature step 2 checks.
+2. Look up the predicate's `keyId` in the trust store. With no entry for it the result is `ISSUER_UNKNOWN`.
+   Otherwise verify the signature over the PAE bytes with that entry's key; if it does not verify the result is
+   `SIGNATURE_INVALID`. The DSSE `keyid` is not used. A retired or compromised key is still looked up here; step
+   4 decides whether its signature is acceptable.
+3. Bind the identity: `publicKeyFingerprint` must be the entry key's fingerprint (`FINGERPRINT_MISMATCH`),
+   `issuer` must be the entry's issuer (`ISSUER_MISMATCH`), `deploymentId` must be allowed by the entry
+   (`DEPLOYMENT_NOT_ALLOWED`), and the entry must name the primitive `ai_run` (`PRIMITIVE_NOT_ALLOWED`). An entry
+   with a parameter-set pin cannot be met by this predicate (`PIN_MISMATCH`).
+4. Apply the same steps as for every `report.v2`, in the same order: key lifecycle, timestamp policy (over the
+   sealed digest above), audience, maximum age and future dates (from `issuedAt`), and replay last. The replay
+   identity is (`keyId`, `auditRunId`), the same identity as a `report.v2`'s (`key_id`, `audit_run_id`), so a v1
+   report and a v2 statement with the same key and run id are one report. The reason codes are the existing ones.
 
 With no trust material there is nothing to verify against, since the envelope carries no key. There is no
 self-signed development mode for this predicate.
 
 A generic DSSE or in-toto tool, for example `cosign verify-blob-attestation --key`, checks the signature, the
-subject digest and the predicate type. It does not do step 4 or step 5: it does not know the trust store, key
+subject digest and the predicate type. It does not do step 3 or step 4: it does not know the trust store, key
 lifecycle, timestamps, audience, age or replay. A tool that says "verified" has checked much less than
 regaudit-fhe's `TRUSTED`.
 
@@ -346,8 +351,12 @@ issuer signing again, and the signed v2 statement is a new statement with its ow
 ### Open before this leaves draft
 
 The Type URI is decided: it is the GitHub URL of this page, the same form npm uses for its publish predicate. It
-cannot change once a release implements the predicate. Still open:
+cannot change once a release implements the predicate.
 
-- Test vectors with a fixed RFC 8032 test key: one valid statement and one for each refusal above. They will be
-  added with the implementation.
+Test vectors are in [tests/vectors/ai_run_v2/](../../../../tests/vectors/ai_run_v2/vectors.json), signed with the
+RFC 8032 TEST 1 key: valid statements, refusals by the verifier and refusals by the parser, each with its expected
+outcome.
+
+Still open:
+
 - A Sigstore bundle as an optional container, without keyless signing or a transparency log.
