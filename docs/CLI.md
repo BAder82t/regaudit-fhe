@@ -32,6 +32,47 @@ store but a later sync failed: it is not a success. Run the same `trust add` aga
 syncs again; the same `key_id` with a different key or issuer is still refused with exit 2) or `trust status` to see what the store holds. See
 [STORAGE_PLATFORM_NOTES.md](STORAGE_PLATFORM_NOTES.md#write-outcomes-and-recovery).
 
+## AI evaluation evidence (`ai_run`)
+
+```bash
+# Buyer, once: enrol the evaluation lab's key for ai_run only
+regaudit-fhe trust add --store trust_store.json --key-id lab-2026 --issuer example-eval-lab \
+  --public-key lab.pub --fingerprint <fingerprint from the lab> --primitive ai_run
+
+# Buyer, per report: verify it against the store, then apply your own policy file
+regaudit-fhe evaluate -i report.json --trusted-keys trust_store.json --policy policy.json
+```
+
+An `ai_run` report is a statement the issuer signs about one AI evaluation run. A trust store entry needs to have `ai_run` named for an `ai_run` report to be trusted. `--primitive` is used to name the primitive that the key is trusted for and more than one can be given. If it is not given, the entry covers the six audit primitives (but not `ai_run`) and if someone uses `verify` on an `ai_run` report it gives `PRIMITIVE_NOT_ALLOWED`. An enrolled entry is never changed. A key that is enrolled without `--primitive ai_run` needs to be enrolled in a new store for an `ai_run` report to be trusted. `trust list` shows the primitives for a scoped entry.
+
+A policy file (`policy_version` 1, the format of `regaudit_fhe.evidence_policy`):
+
+```json
+{
+  "policy_version": 1,
+  "allowed_key_ids": ["lab-2026"],
+  "max_age_days": 30,
+  "subject_sha256": "<SHA-256 of the model file you received>",
+  "require": [
+    {"kind": "evaluation_metric", "metric": "accuracy", "comparison": ">=", "threshold": 0.95,
+     "unit": "fraction", "dataset_sha256": "<SHA-256 of the evaluation file>"}
+  ]
+}
+```
+
+`evaluate` verifies the report against the trust store and then applies the policy file. The policy can be used to limit the allowed issuers and key ids. It can also set a maximum age for the report in days. You can also add the model digest and set thresholds for metric claims. stdout is a JSON object containing `accepted`, reasons for any check that failed (one reason code for each one), and the SHA-256 of the report and the policy file as they were read. A report that verification refuses gives the single reason `NOT_TRUSTED`. Running `verify` on it gives the reason why.
+
+| Exit | Meaning |
+| ---- | ------- |
+| `0` | accepted: the report is trusted and every check of the policy holds |
+| `1` | well-formed report rejected: `NOT_TRUSTED`, `WRONG_PRIMITIVE` or a failed check of the policy (the JSON lists them) |
+| `2` | invalid input or usage: a malformed, unreadable or oversized report or policy file, or an empty `--verifier-id` |
+| `3` | the `--trusted-keys` file is unreadable, malformed or empty, or verification is not possible |
+
+Verification in `evaluate` uses the development profile and does not have replay checking. The only age limit is the policy's `max_age_days`. If the evidence is relied on, run `verify` as well using the `--profile` and `--replay-mode` needed. `--verifier-id` checks the report's audience. Without it the audience is not checked.
+
+An accepted decision means that a key in your trust store has signed a statement that meets your rules. It does not mean that the metric is true or that the model was tested. A lab can sign a false number with its own key and the policy will accept it. The only check on the number itself is running the evaluation again using your own copy of the model and the data.
+
 ### What `verify` says on stderr about the claims
 
 After every verdict that exists (exit 0 or 1), `regaudit-fhe verify` writes a `claims:` block to stderr. Stdout, the JSON

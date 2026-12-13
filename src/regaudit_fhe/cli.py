@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import json
 import math
 import os
@@ -66,6 +67,7 @@ from .report_v2 import AuditEnvelopeV2, EnvelopeFormatError, envelope_v2, parse_
 from .reports import AuditEnvelope, Signer, commitments_for, envelope
 from .schemas import SchemaError, list_schemas, load_schema, validate_input
 from .trust import (
+    _PRIMITIVE_NAMES,
     TrustStore,
     TrustStoreError,
     store_file_problem,
@@ -411,6 +413,11 @@ def _cmd_trust_add(args: argparse.Namespace) -> int:
     if not args.key_id or len(args.key_id) > 256 or not args.issuer or len(args.issuer) > 256:
         sys.stderr.write("--key-id and --issuer must be 1..256 characters\n")
         return 2
+    named = args.primitive or []
+    twice = sorted({p for p in named if named.count(p) > 1})
+    if twice:
+        sys.stderr.write(f"--primitive {', '.join(twice)} given more than once; nothing enrolled\n")
+        return 2
     if args.revocation_pins:
         from ._revocation_cli import refuses_trust_add
         from ._revocation_state import PinStoreError
@@ -483,6 +490,8 @@ def _trust_add_locked(args: argparse.Namespace, pem: str, actual: str) -> int:
         "public_key_pem": pem.strip().replace("\r\n", "\n") + "\n",
         "status": "active",
     }
+    if args.primitive:
+        wanted["primitives"] = sorted(args.primitive)
     if entries.get(args.key_id) == wanted:
         # Same key_id, issuer and key, still plain active: a repeat (for example after an unconfirmed write). Nothing
         # is replaced; the store is synced again and success is reported only if that now works.
@@ -525,6 +534,8 @@ def _print_enrolled(args: argparse.Namespace, actual: str, count: int, *, alread
         "store": args.store,
         "entries": count,
     }
+    if args.primitive:
+        result["primitives"] = sorted(args.primitive)
     if already:
         result["already_enrolled"] = True
     print(json.dumps(result, indent=2))
@@ -553,6 +564,11 @@ def _cmd_trust_list(args: argparse.Namespace) -> int:
                 **(
                     {"issuer_source": "operator-declared"}
                     if key_id in store.issuer_declared
+                    else {}
+                ),
+                **(
+                    {"primitives": sorted(entry.primitives)}
+                    if entry is not None and entry.primitives is not None
                     else {}
                 ),
             }
@@ -782,7 +798,16 @@ def _read_report(path: str) -> bytes:
     return Path(path).read_bytes()
 
 
-def _refusal_hint(trust_status: str, reason: str | None) -> str:
+PRIMITIVE_HINT = (
+    " The trust store entry for this key does not cover the report's primitive. An entry enrolled without "
+    "--primitive covers the six audit primitives and not ai_run: enrol an ai_run issuer's key with "
+    "'regaudit-fhe trust add ... --primitive ai_run'. An enrolled entry is never changed in place, so use a new store."
+)
+
+
+def _refusal_hint(
+    trust_status: str, reason: str | None, blocking: tuple[str, ...] | list[str] = ()
+) -> str:
     """One stderr line saying what a refusal means (stdout and the exit code are unchanged)."""
     if trust_status == "SELF_SIGNED_ONLY":
         return (
@@ -793,6 +818,7 @@ def _refusal_hint(trust_status: str, reason: str | None) -> str:
     return (
         f"not accepted: {trust_status} ({reason or 'see blocking_reasons'}). "
         "See blocking_reasons in the JSON above and docs/TRUST_SPEC.md."
+        + (PRIMITIVE_HINT if "PRIMITIVE_NOT_ALLOWED" in blocking else "")
     )
 
 
@@ -803,6 +829,22 @@ def _versioned_payload(result: Any, decision: Any, env: Any) -> dict[str, Any]:
     return response_v2(
         result.to_dict(), None if decision is None else decision.revocation, assessment
     )
+
+
+def _write_store_notices(trust_store: TrustStore) -> None:
+    """Say on stderr when the store's issuer names are not an enrolled binding (only a development policy gets here)."""
+    if not trust_store.binds_issuers:
+        sys.stderr.write(
+            "warning: --trusted-keys states no issuer for its keys, so nothing compared the report's issuer name with "
+            "the one enrolled for its key. To use a store under a strict profile, build one with 'regaudit-fhe trust add': "
+            "see docs/MIGRATION_0.3.md.\n"
+        )
+    if trust_store.issuer_declared:
+        sys.stderr.write(
+            "note: this store's issuers were stated by a local operator with 'trust migrate'. The report's issuer name was "
+            "compared with that statement, which is not an authenticated binding. confidential, high-assurance and "
+            "secure-v1 refuse this store.\n"
+        )
 
 
 def _write_profile_notice(profile: str) -> None:
@@ -914,19 +956,8 @@ def _cmd_verify(args: argparse.Namespace) -> int:
         # configuration error (2), not a failure of verification infrastructure.
         sys.stderr.write(f"invalid configuration: {exc}\n")
         return 2
-    if trust_store is not None and not trust_store.binds_issuers:
-        # Only a development policy gets here: the others refuse this store above.
-        sys.stderr.write(
-            "warning: --trusted-keys states no issuer for its keys, so nothing compared the report's issuer name with "
-            "the one enrolled for its key. To use a store under a strict profile, build one with 'regaudit-fhe trust add': "
-            "see docs/MIGRATION_0.3.md.\n"
-        )
-    if trust_store is not None and trust_store.issuer_declared:
-        sys.stderr.write(
-            "note: this store's issuers were stated by a local operator with 'trust migrate'. The report's issuer name was "
-            "compared with that statement, which is not an authenticated binding. confidential, high-assurance and "
-            "secure-v1 refuse this store.\n"
-        )
+    if trust_store is not None:
+        _write_store_notices(trust_store)
     if profile_explicit or sys.stderr.isatty():
         _write_profile_notice(args.profile)
     decision = None
@@ -979,12 +1010,90 @@ def _cmd_verify(args: argparse.Namespace) -> int:
         )
     print(json.dumps(payload, indent=2))
     if not result.accepted:
-        sys.stderr.write(_refusal_hint(result.trust_status, payload.get("reason")) + "\n")
+        sys.stderr.write(
+            _refusal_hint(result.trust_status, payload.get("reason"), result.blocking_reasons)
+            + "\n"
+        )
     # Wording only: what the verdict does and does not establish. Written after the verdict, never read by it.
     sys.stderr.write(
         claim_labels.stderr_block(env, trust_status=result.trust_status, accepted=result.accepted)
     )
     return 0 if result.accepted else 1
+
+
+EVALUATE_NOTICE = (
+    "A passing decision means: a trusted issuer signed a statement that meets your rules. It does not mean the model "
+    "was tested, the metric is true, or any regulation is satisfied.\n"
+    "note: evaluate verifies under the development profile, without replay checking, and the policy's max_age_days "
+    "is the only age limit. Where the evidence is relied on, also run 'regaudit-fhe verify' with the --profile and "
+    "--replay-mode you need.\n"
+)
+REFUSED_BEFORE_POLICY_HINT = (
+    "not accepted: NOT_TRUSTED. Verification refused the report before the policy was applied. Run "
+    "'regaudit-fhe verify' on the same report with the same --trusted-keys to see why.\n"
+)
+
+
+def _cmd_evaluate(args: argparse.Namespace) -> int:
+    """Verify an ai_run report, then apply a buyer's policy (``evaluate_evidence``).
+
+    0 accepted | 1 well-formed report rejected (not trusted, wrong primitive or a policy check failed) | 2 invalid
+    input or command usage (malformed report or policy, unreadable file, invalid option) | 3 the trust store given is
+    unusable or verification is not possible. stdout carries the JSON decision for exit 0 and 1 only.
+    """
+    from .evidence_policy import PolicyFormatError, evaluate_evidence, parse_policy
+
+    try:
+        report = _read_report(args.input)
+    except OSError as exc:
+        sys.stderr.write(f"cannot read {args.input!r}: {exc}\n")
+        return 2
+    try:
+        parse_envelope_strict(report)  # only to tell a malformed report (2) from a refused one (1)
+    except (CanonicalError, EnvelopeFormatError) as exc:
+        sys.stderr.write(f"malformed report: {exc}\n")
+        return 2
+    try:
+        policy_bytes = _read_report(args.policy)
+    except OSError as exc:
+        sys.stderr.write(f"cannot read {args.policy!r}: {exc}\n")
+        return 2
+    try:
+        policy = parse_policy(policy_bytes)
+    except PolicyFormatError as exc:
+        sys.stderr.write(f"--policy: {exc}\n")
+        return 2
+    try:
+        trust_store = TrustStore.from_json(args.trusted_keys.strip(), private_storage=False)
+    except TrustStoreError as exc:
+        sys.stderr.write(f"--trusted-keys: {exc}\n")
+        return 3
+    if trust_store.storage_problem is not None:
+        sys.stderr.write(
+            f"warning: another account could change which keys --trusted-keys trusts: {trust_store.storage_problem}\n"
+        )
+    _write_store_notices(trust_store)
+    try:
+        decision = evaluate_evidence(
+            report,  # bytes: what is verified is what the policy reads
+            trust_store,
+            policy,
+            verification_policy=VerificationPolicy(verifier_id=args.verifier_id),
+        )
+    except PolicyError as exc:
+        sys.stderr.write(f"invalid configuration: {exc}\n")
+        return 2
+    except VerificationUnavailable as exc:
+        sys.stderr.write(f"verification not possible: {exc}\n")
+        return 3
+    payload = decision.to_dict()
+    payload["report_sha256"] = hashlib.sha256(report).hexdigest()
+    payload["policy_sha256"] = hashlib.sha256(policy_bytes).hexdigest()
+    print(json.dumps(payload, indent=2))
+    if "NOT_TRUSTED" in decision.reasons:
+        sys.stderr.write(REFUSED_BEFORE_POLICY_HINT)
+    sys.stderr.write(EVALUATE_NOTICE)
+    return 0 if decision.accepted else 1
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1053,6 +1162,13 @@ def build_parser() -> argparse.ArgumentParser:
     t_add.add_argument(
         "--revocation-pins",
         help="EXPERIMENTAL. Pinned-authority file: refuse a key enrolled there as an authority or anchor.",
+    )
+    t_add.add_argument(
+        "--primitive",
+        action="append",
+        choices=_PRIMITIVE_NAMES,
+        help="Trust this key only for the named primitive (repeatable). Without it the key covers the six audit "
+        "primitives and not ai_run, so an ai_run issuer's key needs --primitive ai_run.",
     )
     t_add.set_defaults(func=_cmd_trust_add)
     t_list = trust_sub.add_parser("list", help="List the enrolled keys and their fingerprints.")
@@ -1158,6 +1274,33 @@ def build_parser() -> argparse.ArgumentParser:
     )
     add_revocation_verify_options(verify_p)
     verify_p.set_defaults(func=_cmd_verify)
+    evaluate_p = sub.add_parser(
+        "evaluate",
+        help="Verify an ai_run report against a trust store, then apply your policy file (exit 0 only if accepted).",
+        description="Verify an ai_run report against your trust store, then apply your policy file. A passing "
+        "decision means a trusted issuer signed a statement that meets your rules, not that the statement is true. "
+        "Verification uses the development profile, without replay checking.",
+        epilog="Exit codes: 0 accepted; 1 rejected (not trusted, wrong primitive or a policy check failed); "
+        "2 invalid input or usage; 3 the trust store is unusable or verification is not possible.",
+    )
+    evaluate_p.add_argument("--input", "-i", required=True, help="ai_run report JSON.")
+    evaluate_p.add_argument(
+        "--trusted-keys",
+        required=True,
+        help="Trust store JSON. The issuer's entry must name ai_run ('trust add --primitive ai_run').",
+    )
+    evaluate_p.add_argument(
+        "--policy",
+        required=True,
+        help="Policy JSON (policy_version 1): allowed issuers and key ids, maximum age in days, model digest and "
+        "metric rules.",
+    )
+    evaluate_p.add_argument(
+        "--verifier-id",
+        help="This verifier's audience identifier. With it, a report whose audience does not include it is "
+        "refused. Without it the audience is not checked, as in verify under the development profile.",
+    )
+    evaluate_p.set_defaults(func=_cmd_evaluate)
     add_revocation_parsers(sub)
     replay = sub.add_parser("replay", help="Inspect or migrate a replay store file.")
     replay_sub = replay.add_subparsers(dest="replay_command", required=True)
