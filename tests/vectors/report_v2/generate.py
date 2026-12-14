@@ -206,6 +206,23 @@ def build_vectors() -> dict[str, Any]:
     )
     add_parse("empty_audience", "format:BAD_VALUE", obj=mutated(lambda d: d.update(audience=[])))
     add_parse(
+        "commitment_digest_with_trailing_newline",
+        "format:BAD_VALUE",
+        obj=mutated(
+            lambda d: d["model_commitment"].update(sha256=d["model_commitment"]["sha256"] + "\n")
+        ),
+    )
+    add_parse(
+        "algorithm_version_with_trailing_newline",
+        "format:BAD_VALUE",
+        obj=mutated(lambda d: d.update(algorithm_version=d["algorithm_version"] + "\n")),
+    )
+    add_parse(
+        "receipt_digest_with_trailing_newline",
+        "format:BAD_VALUE",
+        obj=mutated(lambda d: d["receipt"].update(sha256=d["receipt"]["sha256"] + "\n")),
+    )
+    add_parse(
         "unknown_schema",
         "format:BAD_SCHEMA",
         obj=mutated(lambda d: d.update(schema="regaudit-fhe.report.v9")),
