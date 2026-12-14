@@ -23,7 +23,7 @@ import numpy as np
 import pytest
 
 import regaudit_fhe as rf
-from regaudit_fhe import _trust_lifecycle as lc
+import regaudit_fhe._trust_lifecycle as lc
 from regaudit_fhe._keys import spki_fingerprint
 from regaudit_fhe.ai_run import ai_run_envelope
 from regaudit_fhe.cli import main
@@ -148,7 +148,8 @@ def test_scoping_an_enrolled_key_to_ai_run_lets_verify_accept_an_ai_run_report(c
     assert _entry(lab)["primitives"] == ["ai_run", "fairness"]
     assert Path(lab.store + ".prev").read_bytes() == old
     assert _verify(capsys, lab, report)[0] == 0
-    assert _verify(capsys, lab, lab.write("fairness.json", _fairness(lab.signer)))[0] == 0
+    fairness = lab.write("fairness.json", _fairness(lab.signer))
+    assert _verify(capsys, lab, fairness)[0] == 0
 
 
 def test_narrowing_a_scope_refuses_the_primitive_taken_away(capsys, lab):
@@ -160,7 +161,8 @@ def test_narrowing_a_scope_refuses_the_primitive_taken_away(capsys, lab):
     assert json.loads(out)["after"] == {"primitives": ["ai_run"]}
     code, verdict = _verify(capsys, lab, fairness)
     assert code == 1 and verdict["reason"] == "PRIMITIVE_NOT_ALLOWED"
-    assert _verify(capsys, lab, lab.write("report.json", _ai_run(lab.signer)))[0] == 0
+    ai_run = lab.write("report.json", _ai_run(lab.signer))
+    assert _verify(capsys, lab, ai_run)[0] == 0
 
 
 def test_all_audit_primitives_removes_the_list(capsys, lab):
@@ -171,7 +173,8 @@ def test_all_audit_primitives_removes_the_list(capsys, lab):
     assert "primitives" not in _entry(lab)
     code, verdict = _verify(capsys, lab, lab.write("report.json", _ai_run(lab.signer)))
     assert code == 1 and verdict["reason"] == "PRIMITIVE_NOT_ALLOWED"
-    assert _verify(capsys, lab, lab.write("fairness.json", _fairness(lab.signer)))[0] == 0
+    fairness = lab.write("fairness.json", _fairness(lab.signer))
+    assert _verify(capsys, lab, fairness)[0] == 0
 
 
 def test_trust_list_shows_the_new_scope(capsys, lab):
