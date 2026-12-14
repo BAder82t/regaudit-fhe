@@ -145,6 +145,10 @@ SECURITY_GATE_MODULES: dict[str, dict[str, object]] = {
         "min_tests": 43,
         "why": "CLI verdict and exit-code contract: trust add --primitive and evaluate",
     },
+    "tests/test_cli_trust_scope.py": {
+        "min_tests": 26,
+        "why": "trust-store lifecycle edit: trust scope (fingerprint, active keys only, atomic, as_of kept)",
+    },
     "tests/test_phase3a_contract.py": {
         "min_tests": 55,
         "why": "CLI verdict and exit-code contract",

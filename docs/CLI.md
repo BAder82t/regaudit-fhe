@@ -25,7 +25,7 @@ regaudit-fhe trust add --store trust_store.json --key-id acme-2026 --issuer acme
 regaudit-fhe verify -i report.json --trusted-keys trust_store.json
 ```
 
-`trust add` and `trust retire`/`trust revoke` exit **0** only when the store holds the change and it has been synced to disk,
+`trust add` and `trust retire`/`trust revoke`/`trust scope` exit **0** only when the store holds the change and it has been synced to disk,
 **2** when the change was refused or the write failed before the store was replaced (the old store is intact), and **3** when the
 store or its lock is unusable. Exit **3** with the message `NOT confirmed durable` is the one case where the change *is* in the
 store but a later sync failed: it is not a success. Run the same `trust add` again (an identical repeat is idempotent, replaces nothing and
@@ -43,7 +43,7 @@ regaudit-fhe trust add --store trust_store.json --key-id lab-2026 --issuer examp
 regaudit-fhe evaluate -i report.json --trusted-keys trust_store.json --policy policy.json
 ```
 
-An `ai_run` report is a statement the issuer signs about one AI evaluation run. A trust store entry needs to have `ai_run` named for an `ai_run` report to be trusted. `--primitive` is used to name the primitive that the key is trusted for and more than one can be given. If it is not given, the entry covers the six audit primitives (but not `ai_run`) and if someone uses `verify` on an `ai_run` report it gives `PRIMITIVE_NOT_ALLOWED`. An enrolled entry is never changed. A key that is enrolled without `--primitive ai_run` needs to be enrolled in a new store for an `ai_run` report to be trusted. `trust list` shows the primitives for a scoped entry.
+An `ai_run` report is a statement the issuer signs about one AI evaluation run. A trust store entry needs to have `ai_run` named for an `ai_run` report to be trusted. `--primitive` is used to name the primitive that the key is trusted for and more than one can be given. If it is not given, the entry covers the six audit primitives (but not `ai_run`) and if someone uses `verify` on an `ai_run` report it gives `PRIMITIVE_NOT_ALLOWED`. `trust add` never changes an enrolled entry. To change what primitives an enrolled key is trusted for use `trust scope --store STORE --key-id KEY --fingerprint FP --primitive ai_run`, or `--all-audit-primitives` to go back to the six audit primitives. The fingerprint needs to be the same as the enrolled key's. This is because adding a primitive would mean the key is trusted for more than it was. Only an active key can be changed. Like `trust retire` and `trust revoke` this is a local change in this verifier's file. It keeps a `.prev` backup and the file's mode. It does not move the store's `as_of`. `trust list` shows the primitives for a scoped entry.
 
 A policy file (`policy_version` 1, the format of `regaudit_fhe.evidence_policy`):
 
