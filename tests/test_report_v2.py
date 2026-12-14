@@ -473,6 +473,8 @@ def test_deeply_nested_free_form_fields_raise_envelope_format_error():
         "2026-10-01T12:00:00",  # no offset
         "2026-10-01",
         "2026-13-01T12:00:00Z",
+        "2026-10-01T12:00:00Z\n",  # trailing newline
+        "2026-10-01T12:00:00+00:00\n",
     ],
 )
 def test_issued_at_must_be_strict_rfc3339(bad):
@@ -565,3 +567,134 @@ def test_plain_json_check_still_refuses_non_float_numeric_types():
     for value in (np.float64(1.0), np.float32(1.0), np.float64("nan")):
         with pytest.raises(EnvelopeFormatError, match="non-JSON value"):
             _assert_plain_json(value)
+
+
+# ---------------------------------------------------------------------------
+# A trailing newline is not part of a digest, a version or a timestamp.
+# Python's ``$`` also matches just before a final "\n", so an anchored ``re.match`` let "<64 hex>\n" and "1.2.3\n"
+# through, and a report whose signer signed such a value verified as TRUSTED.
+# ---------------------------------------------------------------------------
+
+
+def _resigned(signer, body: dict) -> str:
+    """Sign ``body`` as given, without the builder's checks, as a buggy or hostile producer could."""
+    import base64
+
+    signing_input = SIGN_DOMAIN + canonical_bytes(body)
+    return json.dumps(
+        {
+            **body,
+            "receipt": {
+                "sha256": sha256_hex(signing_input),
+                "signature_alg": "Ed25519",
+                "signature_b64": base64.b64encode(signer.sign(signing_input)).decode("ascii"),
+                "public_key_pem": signer.public_key_pem(),
+            },
+        }
+    )
+
+
+def _store_for(signer):
+    from regaudit_fhe.trust import TrustStore
+
+    return TrustStore.from_dict(
+        {
+            "entries": {
+                signer.key_id: {
+                    "issuer": signer.issuer,
+                    "public_key_pem": signer.public_key_pem(),
+                    "status": "active",
+                }
+            }
+        }
+    )
+
+
+def _append_newline(body: dict, path: tuple) -> None:
+    *parents, last = path
+    target = body
+    for key in parents:
+        target = target[key]
+    target[last] = target[last] + "\n"
+
+
+NEWLINE_PATHS = {
+    "model_commitment.sha256": ("model_commitment", "sha256"),
+    "dataset_commitment.sha256": ("dataset_commitment", "sha256"),
+    "input_commitments.sha256": ("input_commitments", 0, "sha256"),
+    "parameter_set_hash": ("parameter_set_hash",),
+    "public_key_fingerprint": ("public_key_fingerprint",),
+    "algorithm_version": ("algorithm_version",),
+}
+
+
+def _newline_body(signer) -> dict:
+    body = copy.deepcopy(_env(signer).signed_body())
+    body["input_commitments"] = [{"name": "y_true", "sha256": "c" * 64}]
+    return body
+
+
+def test_control_a_resigned_unmodified_body_is_trusted():
+    from regaudit_fhe.trusted import verify_trusted
+
+    s = _signer()
+    verdict = verify_trusted(_resigned(s, _newline_body(s)), _store_for(s))
+    assert verdict.trusted, verdict.reasons
+
+
+@pytest.mark.parametrize("field", sorted(NEWLINE_PATHS))
+def test_a_signed_value_with_a_trailing_newline_is_never_trusted(field):
+    from regaudit_fhe.trusted import verify_trusted
+
+    s = _signer()
+    body = _newline_body(s)
+    _append_newline(body, NEWLINE_PATHS[field])
+    text = _resigned(s, body)
+    with pytest.raises(EnvelopeFormatError) as exc:
+        parse_envelope(text)
+    assert exc.value.code == "BAD_VALUE"
+    verdict = verify_trusted(text, _store_for(s))
+    assert not verdict.trusted
+    assert verdict.reasons == ("MALFORMED_REPORT",)
+
+
+def test_a_receipt_digest_with_a_trailing_newline_is_refused_on_parse():
+    data = _env().to_dict()
+    data["receipt"]["sha256"] += "\n"
+    with pytest.raises(EnvelopeFormatError) as exc:
+        AuditEnvelopeV2.from_dict(data)
+    assert exc.value.code == "BAD_VALUE"
+
+
+@pytest.mark.parametrize("which", ["model_commitment", "dataset_commitment"])
+def test_the_builder_refuses_a_digest_with_a_trailing_newline(which):
+    with pytest.raises(EnvelopeFormatError):
+        _env(**{which: {"name": which, "sha256": SHA_A + "\n"}})
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n", " ", "\t"])
+def test_a_digest_with_any_trailing_whitespace_is_refused(ending):
+    data = _env().to_dict()
+    data["model_commitment"]["sha256"] += ending
+    with pytest.raises(EnvelopeFormatError):
+        AuditEnvelopeV2.from_dict(data)
+
+
+@pytest.mark.parametrize("value", ["2026-01-01T00:00:00Z\n", "2026-01-01T00:00:00.5+01:00\n"])
+def test_rfc3339_refuses_a_trailing_newline_before_fromisoformat(monkeypatch, value):
+    # Today fromisoformat happens to refuse the newline; the pattern itself must, so nothing relies on that.
+    import regaudit_fhe._time as t
+
+    seen: list[str] = []
+    real = t.datetime
+
+    class Spy:
+        @staticmethod
+        def fromisoformat(text: str):
+            seen.append(text)
+            return real.fromisoformat(text)
+
+    monkeypatch.setattr(t, "datetime", Spy)
+    with pytest.raises(ValueError, match="not an RFC 3339 timestamp"):
+        t.parse_rfc3339(value)
+    assert seen == []
