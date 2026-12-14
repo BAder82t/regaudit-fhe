@@ -62,6 +62,8 @@ All configuration is supplied via environment variables.
 | `REGAUDIT_FHE_QUEUE_WAIT_S`           | `5`           | Longest wait for a slot before a 503 `queue_wait_timeout`.              |
 | `REGAUDIT_FHE_MAX_CONCURRENT_VERIFIES`| `4`           | Verifications computed at the same time.                                |
 | `REGAUDIT_FHE_BODY_IDLE_TIMEOUT_S`    | `10`          | Longest gap between two chunks of a request body (also before the first). A stalled body gets `408` (`code: BODY_TIMEOUT`) and releases its in-flight budget. `0` disables. |
+| `REGAUDIT_FHE_BODY_MIN_RATE`          | `500`         | Minimum body rate in bytes per second once the grace period below has passed. A body that falls behind gets `408` (`code: BODY_TOO_SLOW`) and releases its in-flight budget. `0` disables. |
+| `REGAUDIT_FHE_BODY_MIN_RATE_GRACE_S`  | `20`          | Seconds a body gets before the minimum rate applies; every byte received adds `1 / REGAUDIT_FHE_BODY_MIN_RATE` seconds (Apache `mod_reqtimeout` `body=20,MinRate=500`). Must be above `0` while a rate is set. |
 | `REGAUDIT_FHE_AUTH_BEFORE_BODY`       | `0`           | `1` authenticates `/v1/audit` callers before the body is read and parsed (see "Order of checks"). |
 | `REGAUDIT_FHE_VERIFY_MAX_JSON_DEPTH`  | `16`          | Deepest nesting `/v1/verify` accepts (the `{"envelope": ...}` wrapper is depth 1; a genuine envelope is depth 4 or less). Minimum 8. |
 | `REGAUDIT_FHE_VERIFY_MAX_ELEMENTS`    | `65536`       | Longest array / widest object, and total array elements, in a `/v1/verify` body (a genuine envelope has fewer than 20 members per container). Minimum 1024. |
@@ -226,8 +228,7 @@ tune them for your deployment.
    `{"detail": "the request body was not received in time", "code": "BODY_TIMEOUT", "operation": ...}` and the
    bytes it held are released at once; before, it held them until `REGAUDIT_FHE_REQUEST_TIMEOUT_S` (30 s) and was
    then answered `504`. This is an inactivity deadline, not a minimum transfer rate: a client that sends one byte
-   every few seconds still holds its share of the budget until the request timeout, and a proxy in front should
-   enforce a body rate. A client that disconnects mid-body is ended quietly (no unhandled exception in the log).
+   every few seconds is cut off by the minimum body rate below, not by this deadline. A client that disconnects mid-body is ended quietly (no unhandled exception in the log).
    The budget is released on every exit path (success, refusal, deadline, disconnect, cancellation, timeout).
 
    **Compatibility of the 0.2.1 availability settings.** Disclosure for upgraders from 0.2.0:
@@ -243,9 +244,19 @@ tune them for your deployment.
    - Schema `422` details are truncated at 2048 characters.
    The 0.1.1 limits and defaults are untouched; authentication before the body stays opt-in.
 
-   **An idle timeout is not a minimum-rate policy.** A client that sends one byte every few seconds, or a chunk
-   every 9 s, stays connected until the request timeout and holds its share of the body budget for that long. A
-   reverse proxy in front of the server still has to enforce a minimum upload rate and its own body limits.
+   **Minimum body rate (`REGAUDIT_FHE_BODY_MIN_RATE`, `REGAUDIT_FHE_BODY_MIN_RATE_GRACE_S`).** Since 0.3.0 a body
+   also needs to keep up a minimum rate. It gets 20 seconds from when the server starts reading it. Every 500 bytes
+   received adds one second. A body that falls behind this deadline gets a `408` with `"code": "BODY_TOO_SLOW"` and
+   the share of the body budget it held is released at once. This is how Apache `mod_reqtimeout` works with
+   `body=20,MinRate=500`.
+
+   A client that sends one byte every few seconds is now cut off after about 20 s with `408` instead of holding its
+   request open until the request timeout and getting `504`. With the default 30 s request timeout this only saves
+   about 10 s, and it matters more when `REGAUDIT_FHE_REQUEST_TIMEOUT_S` is raised for long audits. A client that
+   keeps up 500 bytes per second from the start is never cut off by this rule, but the request timeout still bounds
+   the whole request. `REGAUDIT_FHE_BODY_MIN_RATE=0` turns it off. The deadline is measured on the event loop clock
+   like the idle timeout so a long event-loop stall counts against it as well. A reverse proxy in front should still
+   enforce its own body timeouts and limits.
 
    **The idle timeout measures wall-clock time on the event loop.** If the event loop is blocked for about as long as
    the timeout, a client that was still sending can get `408`. At the 10 s default that takes a stall of about 10 s;
