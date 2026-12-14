@@ -89,7 +89,7 @@ pytest-cov==7.1.0
     # via regaudit-fhe (pyproject.toml)
 python-dotenv==1.2.4
     # via uvicorn
-pyyaml==6.0.3
+pyyaml==6.0.4
     # via uvicorn
 referencing==0.37.0
     # via
