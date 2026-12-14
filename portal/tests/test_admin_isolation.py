@@ -93,7 +93,7 @@ codes = []
 for config in (None, str(root / "portal-config.json")):
     client = TestClient(build_app(config, port=8765), base_url="http://127.0.0.1:8765")
     for path in ("/", "/setup", "/setup/plan", "/security", "/api/setup", "/api/status", "/static/app.js",
-                 "/static/plan.js", "/static/setup.js", "/static/app.css", "/static/vaultbytes-mark.svg",
+                 "/static/plan.js", "/static/setup.js", "/static/app.css", "/static/vaultbytes-logo.png",
                  "/static/fonts/inter-latin-wght-normal.woff2"):
         codes.append(client.get(path).status_code)
         codes.append(client.head(path).status_code)
