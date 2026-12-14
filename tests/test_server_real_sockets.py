@@ -454,12 +454,11 @@ def test_a_body_below_the_minimum_rate_is_cut_off_with_408_and_the_budget_recove
         except OSError:
             break
         s.settimeout(0.2)
-        try:
+        # Nothing to read yet (timeout) or the server already closed (OSError): keep sending.
+        with contextlib.suppress(TimeoutError, OSError):
             data = s.recv(65536)
-            if data:
-                break
-        except (TimeoutError, OSError):
-            pass
+        if data:
+            break
     # Read the rest of the answer (the body can come in a later segment) until the server closes.
     s.settimeout(5)
     with contextlib.suppress(TimeoutError, OSError):
