@@ -214,9 +214,10 @@ class ServerConfig:
     # Longest gap, in seconds, between two chunks of a request body (and before the first one). A body that
     # stalls longer is answered 408 and its share of the in-flight budget is released. 0 disables.
     body_idle_timeout_s: float = 10.0
-    # Authenticate before the body of /v1/audit is read and parsed. Off by default: switching it on changes
-    # the answer to an unauthenticated or unauthorised request with a malformed body from 422 to 401/403.
-    auth_before_body: bool = False
+    # Authenticate before the body of /v1/audit is read and parsed (the default since 0.3.0), so a refused
+    # caller costs no read or parse. False keeps the 0.2 order, in which an unauthenticated or unauthorised
+    # request with a malformed body was answered 422 (or 503 while the body budget was used up), not 401/403.
+    auth_before_body: bool = True
     # Structural limits for the body of /v1/verify (depth counts the ``{"envelope": ...}`` wrapper as 1).
     # A genuine envelope is depth 4 or less and holds fewer than 20 members per container.
     verify_max_json_depth: int = 16
@@ -448,6 +449,16 @@ def _env_raw(name: str) -> str | None:
     return None if raw == "" else raw
 
 
+def _env_switch(name: str, default: bool) -> bool:
+    """``1`` or ``0``; unset or empty gives ``default``. Anything else is refused, so a typo cannot flip it."""
+    raw = _env_raw(name)
+    if raw is None:
+        return default
+    if raw not in ("0", "1"):
+        raise PolicyError(f"{name} must be 0 or 1")
+    return raw == "1"
+
+
 def _env_float(name: str) -> float | None:
     raw = _env_raw(name)
     if raw is None:
@@ -609,7 +620,7 @@ def load_config_from_env(*, trust_store_path: str | None = None) -> ServerConfig
             "REGAUDIT_FHE_MAX_INFLIGHT_BODY_BYTES", minimum=1
         ),
         body_idle_timeout_s=_env_seconds("REGAUDIT_FHE_BODY_IDLE_TIMEOUT_S", 10.0),
-        auth_before_body=os.environ.get("REGAUDIT_FHE_AUTH_BEFORE_BODY", "0") == "1",
+        auth_before_body=_env_switch("REGAUDIT_FHE_AUTH_BEFORE_BODY", True),
         verify_max_json_depth=_env_int(
             "REGAUDIT_FHE_VERIFY_MAX_JSON_DEPTH", 16, minimum=8, maximum=1 << 31
         ),
@@ -1416,8 +1427,8 @@ def build_app(
     )
     async def audit(
         primitive: str,
-        # Declared before the caller so the body is still read (and size-limited) before
-        # authentication, exactly as the former ``Body(...)`` parameter was.
+        # With ``auth_before_body`` (the default) this dependency authenticates the caller before it reads
+        # the body. With it off, the body is read (and size-limited) before authentication, as in 0.2.
         payload: dict[str, Any] = Depends(
             _strict_body_dependency(
                 config.max_body_bytes,

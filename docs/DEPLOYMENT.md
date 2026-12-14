@@ -62,7 +62,7 @@ All configuration is supplied via environment variables.
 | `REGAUDIT_FHE_QUEUE_WAIT_S`           | `5`           | Longest wait for a slot before a 503 `queue_wait_timeout`.              |
 | `REGAUDIT_FHE_MAX_CONCURRENT_VERIFIES`| `4`           | Verifications computed at the same time.                                |
 | `REGAUDIT_FHE_BODY_IDLE_TIMEOUT_S`    | `10`          | Longest gap between two chunks of a request body (also before the first). A stalled body gets `408` (`code: BODY_TIMEOUT`) and releases its in-flight budget. `0` disables. |
-| `REGAUDIT_FHE_AUTH_BEFORE_BODY`       | `0`           | `1` authenticates `/v1/audit` callers before the body is read and parsed (see "Order of checks"). |
+| `REGAUDIT_FHE_AUTH_BEFORE_BODY`       | `1`           | `1` authenticates `/v1/audit` callers before the body is read and parsed; `0` keeps the 0.2 order, in which the body is read and parsed first. Any other value is refused at startup (see "Authentication order"). |
 | `REGAUDIT_FHE_VERIFY_MAX_JSON_DEPTH`  | `16`          | Deepest nesting `/v1/verify` accepts (the `{"envelope": ...}` wrapper is depth 1; a genuine envelope is depth 4 or less). Minimum 8. |
 | `REGAUDIT_FHE_VERIFY_MAX_ELEMENTS`    | `65536`       | Longest array / widest object, and total array elements, in a `/v1/verify` body (a genuine envelope has fewer than 20 members per container). Minimum 1024. |
 | `REGAUDIT_FHE_HEADER_TIMEOUT_S`       | `10`          | `serve` only. Close a connection that has not finished its request headers in this time. `0` disables. |
@@ -209,10 +209,10 @@ tune them for your deployment.
    is rarely the binding one: 131072 full-precision floats are about 2.6 MB. Raise `REGAUDIT_FHE_MAX_BODY_BYTES`
    together with these limits if you need the full sizes, and raise the matching memory limit.
 
-   **Order of checks.** The body-size limit is enforced while the body is read, but a body within that limit is
-   read and parsed (strictly, on the event loop) *before* the structure limits and the concurrency gate can
-   refuse it. A large accepted body therefore still costs parse time and memory first; only a proxy in front can
-   refuse it earlier.
+   **Order of checks.** The body-size limit is enforced while the body is read, but a body within that limit is read
+   and parsed (strictly, on the event loop, after authentication unless `REGAUDIT_FHE_AUTH_BEFORE_BODY=0`) *before*
+   the structure limits and the concurrency gate can refuse it. A large accepted body therefore still costs parse
+   time and memory first; only a proxy in front can refuse it earlier.
    **In-flight body bytes.** The body limit applies per request; `REGAUDIT_FHE_MAX_INFLIGHT_BODY_BYTES` (default:
    the larger of 32 MiB and twice the body limit; it must be at least the body limit or the server refuses to
    start) caps the body bytes being read by all requests at once. A request that would pass it is answered
@@ -241,7 +241,8 @@ tune them for your deployment.
      about 3100 array elements (the widest legal provenance result, `n_buckets` 1024); every v1 and v2 envelope of
      all six primitives was verified through a real socket.
    - Schema `422` details are truncated at 2048 characters.
-   The 0.1.1 limits and defaults are untouched; authentication before the body stays opt-in.
+   The 0.1.1 limits and defaults are untouched; authentication before the body was opt-in in 0.2.1 and is the default
+   since 0.3.0 (see "Authentication order" below).
 
    **An idle timeout is not a minimum-rate policy.** A client that sends one byte every few seconds, or a chunk
    every 9 s, stays connected until the request timeout and holds its share of the body budget for that long. A
@@ -251,14 +252,21 @@ tune them for your deployment.
    the timeout, a client that was still sending can get `408`. At the 10 s default that takes a stall of about 10 s;
    a much lower setting makes it more likely.
 
-   **Authentication order (`REGAUDIT_FHE_AUTH_BEFORE_BODY`).** By default `/v1/audit` still reads and strictly
-   parses the body *before* it checks the bearer token, so an unauthenticated 1 MiB body costs the event loop its
-   full parse time (measured on an Apple-silicon laptop, Python 3.13: about 25 ms for 1 MiB of floats, 65 ms of
-   ints, 100 ms of small objects; `/v1/verify` authenticates first and answers the same bodies in about 1 ms).
-   Setting it to `1` checks the token and scope first, so a refused caller costs no parse. The only requests whose
-   answer changes are those that are both malformed (or arrive while the body budget is exhausted) and
-   unauthenticated or unauthorised: `422`/`503` becomes `401`/`403`. Authorised callers see no difference.
-   It is off by default for that reason.
+   **Authentication order (`REGAUDIT_FHE_AUTH_BEFORE_BODY`).** Since 0.3.0 `/v1/audit` checks the bearer token and
+   scope first before it reads the body. `/v1/verify` has been doing this for a while. A refused caller does not cost
+   any reads or parses. However, in 0.2 the body was read and strictly parsed first so an unauthenticated 1 MiB body
+   took its full parse time on the event loop (measured on an Apple-silicon laptop with Python 3.13: about 25 ms for
+   1 MiB of floats, 65 ms for ints and 100 ms for small objects).
+
+   Only the answer to an unauthenticated or unauthorised caller changes and authorised callers see no difference. A
+   malformed body (`422`), a body over the limit sent without a `Content-Length` (`413`), a body that stalls (`408`),
+   and a body that arrives when the body budget is used up (`503`) now get `401` or `403`. A body with a
+   `Content-Length` over the limit still gets `413` since this check is made before the route. A refused client that is
+   still sending a large body can get a broken pipe on its write or a reset after the answer, because the server closes
+   the connection without reading the rest. In a test on a macOS loopback with 200 KB and 1 MB bodies the `401` could
+   still be read every time, so a client should read the answer even when its write fails.
+
+   Setting the variable to `0` brings back the 0.2 order. Any value other than `0` or `1` is refused at startup.
 
    **Verify bodies.** `/v1/verify` applies structure limits (`REGAUDIT_FHE_VERIFY_MAX_JSON_DEPTH`,
    `REGAUDIT_FHE_VERIFY_MAX_ELEMENTS`) to the parsed body before the strict envelope parse. They are separate from
@@ -361,11 +369,12 @@ embedding application that builds `ServerConfig` itself gets the same checks fro
 ### What the limits do not guarantee
 
 These are application-level limits. They do not prevent every denial-of-service scenario: bodies up to the body
-limit are still read and parsed before any gate can refuse them, connections and unauthenticated requests are not
-rate-limited by the application, and a running computation cannot be interrupted. `REGAUDIT_FHE_LIMIT_CONCURRENCY`
-is enforced by uvicorn itself and answers a plain-text `503` without `Retry-After` and without the JSON body shown
-above; only `SERVER_BUSY` (from the audit and verify gates) is a structured JSON refusal with `Retry-After`. Do not
-assume one error format across all overload refusals.
+limit from an authorised caller (from any caller with `REGAUDIT_FHE_AUTH_BEFORE_BODY=0`) are still read and parsed
+before any gate can refuse them, connections and unauthenticated requests are not rate-limited by the application,
+and a running computation cannot be interrupted. `REGAUDIT_FHE_LIMIT_CONCURRENCY` is enforced by uvicorn itself and
+answers a plain-text `503` without `Retry-After` and without the JSON body shown above; only `SERVER_BUSY` (from the
+audit and verify gates) is a structured JSON refusal with `Retry-After`. Do not assume one error format across all
+overload refusals.
 
 ### Reverse-proxy requirements
 
