@@ -61,8 +61,9 @@ SCHEMA_V1 = "regaudit-fhe.report.v1"
 SIGN_DOMAIN = b"regaudit-fhe/report/v2/sign\x00"
 SEAL_DOMAIN = b"regaudit-fhe/sealed-envelope/v2\x00"
 
-_HEX64 = re.compile(r"^[a-f0-9]{64}$")
-_SEMVER = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$")
+# Used with fullmatch: with match, "$" also accepts a final "\n", and a signed "<digest>\n" verified as TRUSTED.
+_HEX64 = re.compile(r"[a-f0-9]{64}")
+_SEMVER = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?")
 _MAX_IDENT = 256
 
 _BODY_REQUIRED = (
@@ -123,7 +124,7 @@ def _ident(value: Any, name: str) -> str:
 def _hex64(value: Any, name: str) -> str:
     if not isinstance(value, str):
         raise EnvelopeFormatError("BAD_TYPE", f"{name} must be a string")
-    if not _HEX64.match(value):
+    if not _HEX64.fullmatch(value):
         raise EnvelopeFormatError("BAD_VALUE", f"{name} must be 64 lowercase hex characters")
     return value
 
@@ -314,7 +315,7 @@ class AuditEnvelopeV2:
             raise EnvelopeFormatError("BAD_VALUE", "schema_version must equal schema")
 
         algorithm_version = data["algorithm_version"]
-        if not isinstance(algorithm_version, str) or not _SEMVER.match(algorithm_version):
+        if not isinstance(algorithm_version, str) or not _SEMVER.fullmatch(algorithm_version):
             raise EnvelopeFormatError("BAD_VALUE", "algorithm_version must be a semantic version")
         primitive = data["primitive"]
         if not isinstance(primitive, str) or primitive not in (*PRIMITIVES, *STATEMENT_PRIMITIVES):
