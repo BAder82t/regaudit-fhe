@@ -22,6 +22,19 @@ store with `trust add`. Any replay file written by a published version is refuse
   - The new `regaudit-fhe evaluate` command allows us to run `evaluate_evidence` from the command line on a report, a trust store and a policy file. It exits with 0 if the report is accepted, 1 if it is rejected, 2 for invalid input or usage and 3 if the trust store is unusable. This command verifies under the development profile without replay checking. See [docs/CLI.md](docs/CLI.md#ai-evaluation-evidence-ai_run).
   - The `report.v2` schema gains `ai_run` in its `primitive` enum. The six audit primitives, their schemas and the `audit` command are unchanged. Not yet available in the Portal, which is pinned to the published engine.
 
+- **The CLI signing key can now be encrypted using a passphrase.** `regaudit-fhe keygen --passphrase-file FILE` or
+  `--passphrase-env NAME` writes the private key as an encrypted PKCS#8 PEM. It uses PBES2 with PBKDF2-HMAC-SHA256 at
+  600,000 iterations and AES-256-CBC so OpenSSL can read this key as well. `audit --signing-key` needs
+  `--signing-key-passphrase-file FILE` or `--signing-key-passphrase-env NAME` to read this key. There is no option to
+  add the passphrase in the command line. The passphrase file cannot give any access to group or others, the same as
+  the key. `audit` exits 2 if an encrypted key is not given with a passphrase or if the passphrase is wrong. It also
+  does so if a passphrase is given for an unencrypted key. The key file and the passphrase file are now opened once
+  and checked as opened, so a file swapped in after the check is never read and a named pipe that nobody writes to
+  does not block. Nothing else changes if we don't use these options except for the `keygen` reminder on stderr which
+  now names them. The `keygen` output has `"encrypted": true` for an encrypted key. The encryption only protects a
+  copied key file as well as the passphrase does. The experimental `revocation` commands still only allow us to use an
+  unencrypted key.
+
 ### Documentation
 
 - The documentation, the Dockerfile label and a few help and docstring strings now say what the code does. The HTTP server's `/v1/audit/*` routes run the plaintext functions and sign with an ephemeral key (self-signed `report.v1`); no encrypted path exists in the server, and the `[fhe]` extra does not change that. A signature shows who signed a claim, not that the computation was correct or encrypted. `security_bits` and parameter sets are what the signer configured or declared, not an achieved security level. Replay protection is local to one verifier, timestamps are the signer's claim unless a token is verified, and differential-privacy parameters are self-declared and not validated. The encrypted backend and the DP layer are experimental and have not been independently qualified.
