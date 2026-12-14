@@ -12,6 +12,7 @@ tree (``REGAUDIT_QUAL_SRC=<dir containing regaudit_fhe/>``) to show which assert
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import socket
@@ -395,6 +396,8 @@ def test_many_abandoned_clients_do_not_leak_budget(make_server: Any) -> None:
 def test_steady_drip_is_not_cut_by_the_idle_deadline_only_by_the_request_timeout(
     make_server: Any,
 ) -> None:
+    # The 6 s request timeout also keeps this drip inside the 20 s grace period of the minimum body rate, which
+    # since 0.3.0 would cut a longer drip off with 408 BODY_TOO_SLOW (see the minimum-rate test below).
     srv = make_server(REGAUDIT_FHE_REQUEST_TIMEOUT_S="6")
     body = _padded(STALL_BYTES + 100)
     wire = _request_bytes(PATH, body)
@@ -425,6 +428,49 @@ def test_steady_drip_is_not_cut_by_the_idle_deadline_only_by_the_request_timeout
     _evidence("drip", status=status, after_s=round(took, 2))
     assert status == 504, status  # the request timeout (6 s), not the 3 s idle deadline
     assert took >= IDLE_S + 1  # it outlived the idle deadline, so the deadline did not end it
+    assert _recovers(srv.port, 20) is not None
+
+
+def test_a_body_below_the_minimum_rate_is_cut_off_with_408_and_the_budget_recovers(
+    make_server: Any,
+) -> None:
+    srv = make_server(
+        REGAUDIT_FHE_BODY_MIN_RATE="1000",
+        REGAUDIT_FHE_BODY_MIN_RATE_GRACE_S="2",
+        REGAUDIT_FHE_REQUEST_TIMEOUT_S="30",
+    )
+    wire = _request_bytes(PATH, _padded(4000))
+    head = wire[: wire.index(b"\r\n\r\n") + 4]
+    s = socket.create_connection(("127.0.0.1", srv.port), timeout=10)
+    s.sendall(head)
+    t0 = time.perf_counter()
+    sent, data = len(head), b""
+    # 10 bytes every 0.2 s (50 B/s): never idle for long, but far below 1000 B/s. The deadline is
+    # 2 s + received/1000 s, so the body falls behind it after about 2 s.
+    while time.perf_counter() - t0 < 20 and sent < len(wire):
+        try:
+            s.sendall(wire[sent : sent + 10])
+            sent += 10
+        except OSError:
+            break
+        s.settimeout(0.2)
+        # Nothing to read yet (timeout) or the server already closed (OSError): keep sending.
+        with contextlib.suppress(TimeoutError, OSError):
+            data = s.recv(65536)
+        if data:
+            break
+    # Read the rest of the answer (the body can come in a later segment) until the server closes.
+    s.settimeout(5)
+    with contextlib.suppress(TimeoutError, OSError):
+        while chunk := s.recv(65536):
+            data += chunk
+    took = time.perf_counter() - t0
+    s.close()
+    status = int(data.split(b" ")[1]) if data else None
+    _evidence("min_rate", status=status, after_s=round(took, 2))
+    assert status == 408, data[:200]
+    assert b"BODY_TOO_SLOW" in data
+    assert took < 10  # long before the 30 s request timeout
     assert _recovers(srv.port, 20) is not None
 
 
