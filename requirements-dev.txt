@@ -57,7 +57,7 @@ librt==0.17.0
     # via mypy
 mypy==2.4.1
     # via regaudit-fhe (pyproject.toml)
-mypy-extensions==1.1.0
+mypy-extensions==1.2.0
     # via mypy
 numpy==2.4.4
     # via regaudit-fhe (pyproject.toml)
