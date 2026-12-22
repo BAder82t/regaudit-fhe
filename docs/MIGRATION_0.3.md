@@ -159,6 +159,13 @@ the level are only exercised against stand-ins here. The chain is still signed e
 **Reports already signed.** They verify as before. A `192`, a `256`, a fixed-default chain or a doubled batch size in an old report cannot be told
 from a correct value by looking at it. Treat `security_bits` as a declaration ([REPORT_FORMAT.md](REPORT_FORMAT.md#what-parameter_set-and-security_bits-mean)).
 
+## Slow request bodies get `408 BODY_TOO_SLOW`
+
+0.3.0 refuses a request body that is not sent fast enough. A body gets 20 seconds and each 500 bytes sent adds one second. A body that falls behind
+gets a `408` with `"code": "BODY_TOO_SLOW"`. In 0.2 only the idle timeout or request timeout would cut off a body that is behind. A client sending at
+500 bytes per second is not affected by this check, but the request timeout still applies. If you have clients with very slow links you can raise
+`REGAUDIT_FHE_BODY_MIN_RATE_GRACE_S`, lower `REGAUDIT_FHE_BODY_MIN_RATE`, or set it to `0` to turn this check off.
+
 ## `/v1/audit` checks the token before it reads the body
 
 0.3.0 authenticates a `/v1/audit` caller before it reads the body. A client that sends no token or a token without `audit:run` now gets a `401` or

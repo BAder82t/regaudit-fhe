@@ -55,6 +55,7 @@ store with `trust add`. Any replay file written by a published version is refuse
 
 ### Changed
 
+- **Request bodies now have to keep up a minimum rate.** A body gets `REGAUDIT_FHE_BODY_MIN_RATE_GRACE_S` seconds (default 20) and every `REGAUDIT_FHE_BODY_MIN_RATE` bytes received (default 500) add one second. This is how Apache `mod_reqtimeout` works with `body=20,MinRate=500`. A body that falls behind gets `408` with `"code": "BODY_TOO_SLOW"` on `/v1/audit` and `/v1/verify`. Its share of the body budget is released at once. Before, a client sending one byte every few seconds would wait for the request timeout and would get `504`. A client that keeps up 500 bytes per second is never cut off by it, but the request timeout still bounds the whole request. With the default 30 s request timeout a trickling client is cut off about 10 s sooner, and the gain is larger when the request timeout is raised. Turning off the limit can be done with `REGAUDIT_FHE_BODY_MIN_RATE=0`. The idle timeout and its `BODY_TIMEOUT` code are unchanged. `ServerConfig` gains `body_min_rate_bps` and `body_min_rate_grace_s`.
 - **`/v1/audit` now authenticates the caller before it reads the body.** `REGAUDIT_FHE_AUTH_BEFORE_BODY` now defaults
   to `1` and `ServerConfig.auth_before_body` defaults to `True`. A refused caller does not cost any reads or parses.
   An unauthenticated or unauthorised caller whose body is malformed (got `422`), exceeds the limit without a
