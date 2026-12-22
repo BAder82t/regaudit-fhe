@@ -50,10 +50,17 @@ from ._store_write import (
     sync_store,
     write_store_atomic,
 )
-from ._trust_lifecycle import LOCAL_NOTICE, LifecycleRefused, MigrationRefused, status_rows
+from ._trust_lifecycle import (
+    LOCAL_NOTICE,
+    SCOPE_NOTICE,
+    LifecycleRefused,
+    MigrationRefused,
+    status_rows,
+)
 from ._trust_lifecycle import migrate as migrate_store_file
 from ._trust_lifecycle import retire as retire_key
 from ._trust_lifecycle import revoke as revoke_key
+from ._trust_lifecycle import scope as scope_key
 from ._verification_response import response_v2
 from .canonical import MAX_INPUT_BYTES, CanonicalError, loads_strict
 from .replay import (
@@ -504,7 +511,8 @@ def _trust_add_locked(args: argparse.Namespace, pem: str, actual: str) -> int:
     if args.key_id in entries:
         sys.stderr.write(
             f"key_id {args.key_id!r} is already enrolled; rotate by enrolling the new key under a "
-            "new key_id (existing entries are never replaced)\n"
+            "new key_id (existing entries are never replaced). To change only which primitives an enrolled key is "
+            "trusted for, use 'regaudit-fhe trust scope'.\n"
         )
         return 2
     entries[args.key_id] = wanted
@@ -578,13 +586,17 @@ def _cmd_trust_list(args: argparse.Namespace) -> int:
 
 
 def _lifecycle(
-    action: Callable[[], dict[str, Any]], *, edits: bool = False, store: str = "the trust store"
+    action: Callable[[], dict[str, Any]],
+    *,
+    edits: bool = False,
+    store: str = "the trust store",
+    notice: str = LOCAL_NOTICE,
 ) -> int:
     """Run one lifecycle action. Exit 0 done | 2 refused | 3 store unusable."""
     try:
         print(json.dumps(action(), indent=2))
         if edits:
-            sys.stderr.write(LOCAL_NOTICE + "\n")
+            sys.stderr.write(notice + "\n")
     except LifecycleRefused as exc:
         sys.stderr.write(f"refused, nothing written: {exc}\n")
         return 2
@@ -625,6 +637,26 @@ def _cmd_trust_revoke(args: argparse.Namespace) -> int:
         ),
         edits=True,
         store=args.store,
+    )
+
+
+def _cmd_trust_scope(args: argparse.Namespace) -> int:
+    named = args.primitive or []
+    twice = sorted({p for p in named if named.count(p) > 1})
+    if twice:
+        sys.stderr.write(f"--primitive {', '.join(twice)} given more than once; nothing written\n")
+        return 2
+    return _lifecycle(
+        lambda: scope_key(
+            args.store,
+            args.key_id,
+            primitives=None if args.all_audit_primitives else named,
+            fingerprint=args.fingerprint,
+            now=datetime.now(timezone.utc),
+        ),
+        edits=True,
+        store=args.store,
+        notice=SCOPE_NOTICE,
     )
 
 
@@ -801,7 +833,8 @@ def _read_report(path: str) -> bytes:
 PRIMITIVE_HINT = (
     " The trust store entry for this key does not cover the report's primitive. An entry enrolled without "
     "--primitive covers the six audit primitives and not ai_run: enrol an ai_run issuer's key with "
-    "'regaudit-fhe trust add ... --primitive ai_run'. An enrolled entry is never changed in place, so use a new store."
+    "'regaudit-fhe trust add ... --primitive ai_run', or change the scope of a key already enrolled with "
+    "'regaudit-fhe trust scope --store STORE --key-id KEY --fingerprint FP --primitive ai_run'."
 )
 
 
@@ -1275,6 +1308,35 @@ def build_parser() -> argparse.ArgumentParser:
     t_revoke.add_argument("--key-id", required=True)
     t_revoke.add_argument("--compromised-from", help="RFC 3339 earliest possible exposure time.")
     t_revoke.set_defaults(func=_cmd_trust_revoke)
+    t_scope = trust_sub.add_parser(
+        "scope",
+        description="LOCAL VERIFIER POLICY CHANGE: edits only this verifier's trust-store file. Sets which "
+        "primitives an active enrolled key is trusted for. Not evidence that the issuer agreed to that scope; not "
+        "distributed; reversible by anyone who can write the file.",
+        help="LOCAL VERIFIER POLICY CHANGE: set which primitives an enrolled active key is trusted for. Requires "
+        "the key's fingerprint.",
+    )
+    t_scope.add_argument("--store", required=True)
+    t_scope.add_argument("--key-id", required=True)
+    t_scope.add_argument(
+        "--fingerprint",
+        required=True,
+        help="The enrolled key's SHA-256 fingerprint, as for trust add. Nothing is written if it does not match.",
+    )
+    new_scope = t_scope.add_mutually_exclusive_group(required=True)
+    new_scope.add_argument(
+        "--primitive",
+        action="append",
+        choices=_PRIMITIVE_NAMES,
+        help="Trust the key only for the named primitive (repeatable). Replaces the entry's current list.",
+    )
+    new_scope.add_argument(
+        "--all-audit-primitives",
+        action="store_true",
+        help="Remove the list: the key covers the six audit primitives and not ai_run, like an entry enrolled "
+        "without --primitive.",
+    )
+    t_scope.set_defaults(func=_cmd_trust_scope)
     t_migrate = trust_sub.add_parser(
         "migrate",
         help="Write a new entries store from a bare or legacy one, for development and the lenient paths: its issuers "
