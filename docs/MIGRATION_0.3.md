@@ -58,7 +58,7 @@ the way back** to an older verifier.
 
 ### Permissions on the trust store
 
-Under `confidential`, `high-assurance`, and `secure-v1` a trust store file that another account owns or can write is refused, directly or through a directory above it. A symlink or a file with a second name is also refused. `verify` will exit with 3 and `serve` will not start. A file that is owned by root is fine as well as `0600`, `0640`, and `0644`. `0660` is refused. Nothing changes the mode for you. `trust add`, `trust retire`, and `trust revoke` keep the mode of a store file. A file that another account could have changed is refused. See [DEPLOYMENT.md](DEPLOYMENT.md#where-the-trust-store-can-live).
+Under `confidential`, `high-assurance`, and `secure-v1` a trust store file that another account owns or can write is refused, directly or through a directory above it. A symlink or a file with a second name is also refused. `verify` will exit with 3 and `serve` will not start. A file that is owned by root is fine as well as `0600`, `0640`, and `0644`. `0660` is refused. Nothing changes the mode for you. `trust add`, `trust retire`, `trust revoke`, and `trust scope` keep the mode of a store file. A file that another account could have changed is refused. See [DEPLOYMENT.md](DEPLOYMENT.md#where-the-trust-store-can-live).
 
 ### Names that are refused
 
@@ -165,6 +165,16 @@ from a correct value by looking at it. Treat `security_bits` as a declaration ([
 gets a `408` with `"code": "BODY_TOO_SLOW"`. In 0.2 only the idle timeout or request timeout would cut off a body that is behind. A client sending at
 500 bytes per second is not affected by this check, but the request timeout still applies. If you have clients with very slow links you can raise
 `REGAUDIT_FHE_BODY_MIN_RATE_GRACE_S`, lower `REGAUDIT_FHE_BODY_MIN_RATE`, or set it to `0` to turn this check off.
+
+## `/v1/audit` checks the token before it reads the body
+
+0.3.0 authenticates a `/v1/audit` caller before it reads the body. A client that sends no token or a token without `audit:run` now gets a `401` or
+`403` response even if its body is malformed, stalls, or is over the limit without a `Content-Length`. In 0.2 this client got a `422`, `408` or `413`
+response, or `503` while the body budget was used up. A client with a valid token does not see any changes. A client that is refused while it is still sending a large body can get a broken pipe or a
+reset, so it should read the answer even when its write fails. To keep the order used in 0.2 set `REGAUDIT_FHE_AUTH_BEFORE_BODY=0`.
+
+The variable now only takes the values `0` or `1`. Before, a value such as `true` or `yes` would be considered off. The server now refuses to start if
+given such a value.
 
 ## `verify --strict` is now a usage error
 

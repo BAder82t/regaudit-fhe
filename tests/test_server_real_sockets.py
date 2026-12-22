@@ -851,7 +851,7 @@ def _post_auth(port: int, body: bytes, key: str | None) -> int | None:
         return _recv_response(s, 20)[0]
 
 
-def test_auth_before_body_default_is_unchanged_over_real_sockets(make_server: Any) -> None:
+def test_auth_before_body_is_the_default_over_real_sockets(make_server: Any) -> None:
     srv = make_server(**AUTH)
     good, bad = json.dumps(GOOD).encode(), b'{"y_true": [1,'
     answers = {
@@ -860,11 +860,29 @@ def test_auth_before_body_default_is_unchanged_over_real_sockets(make_server: An
         "unauth_malformed": _post_auth(srv.port, bad, None),
         "authed_malformed": _post_auth(srv.port, bad, KEY),
     }
-    _evidence("auth_default_off", **answers)
+    _evidence("auth_default_on", **answers)
     assert answers == {
         "authed_good": 200,
         "unauth_good": 401,
-        "unauth_malformed": 422,  # the body is still parsed before authentication (0.2.0 order)
+        "unauth_malformed": 401,  # the caller is refused before the body is parsed (0.3.0 default)
+        "authed_malformed": 422,
+    }
+
+
+def test_auth_before_body_off_parses_first_over_real_sockets(make_server: Any) -> None:
+    srv = make_server(REGAUDIT_FHE_AUTH_BEFORE_BODY="0", **AUTH)
+    good, bad = json.dumps(GOOD).encode(), b'{"y_true": [1,'
+    answers = {
+        "authed_good": _post_auth(srv.port, good, KEY),
+        "unauth_good": _post_auth(srv.port, good, None),
+        "unauth_malformed": _post_auth(srv.port, bad, None),
+        "authed_malformed": _post_auth(srv.port, bad, KEY),
+    }
+    _evidence("auth_opt_out", **answers)
+    assert answers == {
+        "authed_good": 200,
+        "unauth_good": 401,
+        "unauth_malformed": 422,  # the body is parsed before authentication (0.2 order)
         "authed_malformed": 422,
     }
 

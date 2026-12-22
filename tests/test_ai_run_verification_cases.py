@@ -16,7 +16,7 @@ import pytest
 import regaudit_fhe as rf
 from regaudit_fhe.ai_run import ai_run_envelope
 from regaudit_fhe.evidence_policy import evaluate_evidence, parse_policy
-from regaudit_fhe.replay import SqliteReplayCache
+from regaudit_fhe.replay import ReplayStateError, SqliteReplayCache
 from regaudit_fhe.report_v2 import AuditEnvelopeV2
 from regaudit_fhe.trust import TrustStore
 from regaudit_fhe.verification import TimestampEvidence, TrustHistory, VerificationPolicy
@@ -458,7 +458,8 @@ def test_the_same_audit_run_id_under_another_key_is_not_a_replay(tmp_path):
 
 
 # ----------------------------------------------------------------------------- replay and the buyer's rules
-# Documented in evaluate_evidence: verification, and so replay recording, runs before the buyer's rules.
+# With replay recording on, evaluate_evidence checks the replay store before the buyer's rules and records the report
+# only when the decision accepts it, so a report the rules reject is not used up.
 
 STRICTER = parse_policy(
     {
@@ -475,16 +476,89 @@ STRICTER = parse_policy(
 )
 
 
-def test_with_recording_a_report_the_buyer_rejects_is_still_recorded(tmp_path):
+class _RacingCache(SqliteReplayCache):
+    """Another verifier on the same file records the report between this evaluation's check and its record."""
+
+    def record(self, key_id, run_id, *, now, retain):
+        assert SqliteReplayCache(self._path).record(key_id, run_id, now=now, retain=retain)
+        return super().record(key_id, run_id, now=now, retain=retain)
+
+
+class _FailingRecord(SqliteReplayCache):
+    """Checking works; recording fails, as a full disk or a read-only file would make it."""
+
+    def record(self, key_id, run_id, *, now, retain):
+        raise ReplayStateError("cannot write the replay file")
+
+
+def _seen(report: str, store: TrustStore, db) -> bool:
+    """Whether the replay file holds this report, asked by a check-mode verification, which records nothing."""
+    check = _vp(replay_mode="check", replay_cache=SqliteReplayCache(db), max_age=MAX_AGE)
+    return "REPLAY_DETECTED" in rf.verify_trusted(report, store, policy=check).reasons
+
+
+def test_with_recording_a_report_the_buyer_rejects_is_not_recorded(tmp_path):
     s = _signer()
     report, store = _text(_env(s, value=0.93)), _store(s)
-    vp = _strict(store, SqliteReplayCache(tmp_path / "replay.db"))
+    db = tmp_path / "replay.db"
+    vp = _strict(store, SqliteReplayCache(db))
     rejected = evaluate_evidence(report, store, STRICTER, verification_policy=vp, now=NOW)
     assert not rejected.accepted and rejected.reasons == ("RULE_0_THRESHOLD_NOT_MET",)
-    # The same report under a rule it meets: used up, and the decision does not say why.
+    assert not _seen(report, store, db)
+    # The same report under a rule it meets is accepted, and only now used up.
+    assert _decision(report, store, vp).accepted
+    assert _seen(report, store, db)
     again = _decision(report, store, vp)
     assert not again.accepted and again.reasons == ("NOT_TRUSTED",)
-    assert "REPLAY_DETECTED" in rf.verify_trusted(report, store, policy=vp).reasons
+    assert "REPLAY_DETECTED" in again.verification.reasons
+
+
+def test_with_recording_an_accepted_report_is_recorded_once(tmp_path):
+    s = _signer()
+    report, store = _text(_env(s)), _store(s)
+    vp = _strict(store, SqliteReplayCache(tmp_path / "replay.db"))
+    first = _decision(report, store, vp)
+    assert first.accepted and first.verification.result.consumption == "RECORDED_LOCAL"
+    again = _decision(report, store, vp)
+    assert not again.accepted and again.reasons == ("NOT_TRUSTED",)
+    assert "REPLAY_DETECTED" in again.verification.reasons
+
+
+def test_a_report_already_recorded_is_refused_before_the_rules_run(tmp_path):
+    s = _signer()
+    report, store = _text(_env(s, value=0.93)), _store(s)
+    db = tmp_path / "replay.db"
+    assert rf.verify_trusted(report, store, policy=_strict(store, SqliteReplayCache(db))).trusted
+    # Under rules it also fails: verification refuses first, so the decision names no rule.
+    vp = _strict(store, SqliteReplayCache(db))
+    decision = evaluate_evidence(report, store, STRICTER, verification_policy=vp, now=NOW)
+    assert not decision.accepted and decision.reasons == ("NOT_TRUSTED",)
+    assert "REPLAY_DETECTED" in decision.verification.reasons
+
+
+def test_a_report_recorded_by_another_verifier_during_the_evaluation_is_refused(tmp_path):
+    """The check passes and the rules accept, but another verifier records the report first: one acceptance only."""
+    s = _signer()
+    report, store = _text(_env(s)), _store(s)
+    decision = _decision(report, store, _strict(store, _RacingCache(tmp_path / "replay.db")))
+    assert not decision.accepted and decision.reasons == ("NOT_TRUSTED",)
+    assert "REPLAY_DETECTED" in decision.verification.reasons
+
+
+def test_a_replay_store_that_cannot_record_refuses_the_report(tmp_path):
+    s = _signer()
+    report, store = _text(_env(s)), _store(s)
+    decision = _decision(report, store, _strict(store, _FailingRecord(tmp_path / "replay.db")))
+    assert not decision.accepted and decision.reasons == ("NOT_TRUSTED",)
+    assert "REPLAY_STATE_UNAVAILABLE" in decision.verification.result.blocking_reasons
+
+
+def test_a_report_the_rules_reject_never_reaches_the_record_step(tmp_path):
+    s = _signer()
+    report, store = _text(_env(s, value=0.93)), _store(s)
+    vp = _strict(store, _FailingRecord(tmp_path / "replay.db"))
+    decision = evaluate_evidence(report, store, STRICTER, verification_policy=vp, now=NOW)
+    assert not decision.accepted and decision.reasons == ("RULE_0_THRESHOLD_NOT_MET",)
 
 
 def test_evaluating_with_replay_check_leaves_the_report_unused(tmp_path):
@@ -494,4 +568,7 @@ def test_evaluating_with_replay_check_leaves_the_report_unused(tmp_path):
     check = _vp(replay_mode="check", replay_cache=SqliteReplayCache(db), max_age=MAX_AGE)
     rejected = evaluate_evidence(report, store, STRICTER, verification_policy=check, now=NOW)
     assert not rejected.accepted and rejected.reasons == ("RULE_0_THRESHOLD_NOT_MET",)
+    accepted = evaluate_evidence(report, store, POLICY, verification_policy=check, now=NOW)
+    assert accepted.accepted and accepted.verification.result.consumption == "CHECKED_NOT_CONSUMED"
+    assert not _seen(report, store, db)
     _accepted(report, store, _strict(store, SqliteReplayCache(db)))
