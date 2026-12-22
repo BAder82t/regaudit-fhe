@@ -71,9 +71,9 @@ SECURITY_GATE_MODULES: dict[str, dict[str, object]] = {
         "why": "report / envelope verification",
     },
     "tests/test_ai_run.py": {"min_tests": 44, "why": "report / envelope verification"},
-    "tests/test_evidence_policy.py": {"min_tests": 38, "why": "report / envelope verification"},
+    "tests/test_evidence_policy.py": {"min_tests": 39, "why": "report / envelope verification"},
     "tests/test_ai_run_verification_cases.py": {
-        "min_tests": 39,
+        "min_tests": 44,
         "why": "report / envelope verification",
     },
     "tests/test_response_mode.py": {"min_tests": 14, "why": "report / envelope verification"},
@@ -142,7 +142,7 @@ SECURITY_GATE_MODULES: dict[str, dict[str, object]] = {
         "why": "CLI verdict and exit-code contract",
     },
     "tests/test_cli_ai_run_buyer.py": {
-        "min_tests": 43,
+        "min_tests": 60,
         "why": "CLI verdict and exit-code contract: trust add --primitive and evaluate",
     },
     "tests/test_phase3a_contract.py": {
