@@ -566,6 +566,264 @@
       "name": "empty_audience"
     },
     {
+      "expect": "format:BAD_VALUE",
+      "input_object": {
+        "algorithm_version": "0.0.8",
+        "audience": [
+          "regulator-a",
+          "regulator-b"
+        ],
+        "audit_run_id": "3f2b1c4e-5a6d-4e7f-8091-a2b3c4d5e6f7",
+        "backend": "plaintext",
+        "dataset_commitment": {
+          "name": "dataset",
+          "sha256": "b277fd623676a525c29b9eb155afc8c9010681814ceafb2d7627f47b9a232576"
+        },
+        "deployment_id": "prod-eu-1",
+        "depth_budget": {
+          "consumed": 2,
+          "declared": 6
+        },
+        "dp": {
+          "epsilon": 1.0,
+          "mechanism": "laplace"
+        },
+        "input_commitments": [
+          {
+            "name": "y_true",
+            "sha256": "b934baf84d947676d1c0ef45dc2bec58c5fe3e4ceb63ef0d7fa536057dc17a67"
+          }
+        ],
+        "issued_at": "2026-10-01T12:00:00+00:00",
+        "issuer": "vector-issuer",
+        "key_id": "vector-key-1",
+        "model_commitment": {
+          "name": "model",
+          "sha256": "9372c470eeadd5ecd9c3c74c2b3cb633f8e2f2fad799250a0f70d652b6b825e4\n"
+        },
+        "parameter_set": {
+          "backend": "plaintext",
+          "backend_version": "",
+          "coeff_mod_bit_sizes": [],
+          "library_version": "0.0.8",
+          "multiplicative_depth": 6,
+          "poly_modulus_degree": 0,
+          "scaling_factor_bits": 0,
+          "security_bits": 128
+        },
+        "parameter_set_hash": "6cf6558e2906a52a7c92595de4c670475d99d04bb56b3935dd1ccd6f2a2255fd",
+        "primitive": "fairness",
+        "public_key_fingerprint": "f5a124b4ff5b3253aa23c917d460cfaed57cec28ecc4b7a43d72785828aa2256",
+        "receipt": {
+          "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAgOs8LcBCNDGtIWBNJ0bywgvXolUFZ+vvHRoMOgA6JY8=\n-----END PUBLIC KEY-----\n",
+          "sha256": "2dccddae8e96f35d15da3665ded1aed685d6e3db64c3051c889011be7dc4741b",
+          "signature_alg": "Ed25519",
+          "signature_b64": "e4O0h4JITUXEcVXjtx/DogU+oVuTJAGWdg8lkEHIeDEfgIsRCyPo6pS9vKhU3dYasv+tzMrekc2hwb46N5fyDA=="
+        },
+        "regulations": [
+          "NYC_LL144",
+          "EU_AI_ACT_ART10"
+        ],
+        "result": {
+          "breach": true,
+          "count": 4,
+          "disparity": 0.25,
+          "nested": {
+            "\u00e9": [
+              1,
+              2.5,
+              null,
+              "\u00fc"
+            ]
+          },
+          "tiny": 1e-07
+        },
+        "schema": "regaudit-fhe.report.v2",
+        "schema_version": "regaudit-fhe.report.v2",
+        "timestamps": [
+          {
+            "issued_at": "2026-10-02T00:00:00+00:00",
+            "issuer": "vector-tsa",
+            "token_b64": "dmVjdG9yLXRva2Vu"
+          }
+        ],
+        "trust_policy_version": 1
+      },
+      "name": "commitment_digest_with_trailing_newline"
+    },
+    {
+      "expect": "format:BAD_VALUE",
+      "input_object": {
+        "algorithm_version": "0.0.8\n",
+        "audience": [
+          "regulator-a",
+          "regulator-b"
+        ],
+        "audit_run_id": "3f2b1c4e-5a6d-4e7f-8091-a2b3c4d5e6f7",
+        "backend": "plaintext",
+        "dataset_commitment": {
+          "name": "dataset",
+          "sha256": "b277fd623676a525c29b9eb155afc8c9010681814ceafb2d7627f47b9a232576"
+        },
+        "deployment_id": "prod-eu-1",
+        "depth_budget": {
+          "consumed": 2,
+          "declared": 6
+        },
+        "dp": {
+          "epsilon": 1.0,
+          "mechanism": "laplace"
+        },
+        "input_commitments": [
+          {
+            "name": "y_true",
+            "sha256": "b934baf84d947676d1c0ef45dc2bec58c5fe3e4ceb63ef0d7fa536057dc17a67"
+          }
+        ],
+        "issued_at": "2026-10-01T12:00:00+00:00",
+        "issuer": "vector-issuer",
+        "key_id": "vector-key-1",
+        "model_commitment": {
+          "name": "model",
+          "sha256": "9372c470eeadd5ecd9c3c74c2b3cb633f8e2f2fad799250a0f70d652b6b825e4"
+        },
+        "parameter_set": {
+          "backend": "plaintext",
+          "backend_version": "",
+          "coeff_mod_bit_sizes": [],
+          "library_version": "0.0.8",
+          "multiplicative_depth": 6,
+          "poly_modulus_degree": 0,
+          "scaling_factor_bits": 0,
+          "security_bits": 128
+        },
+        "parameter_set_hash": "6cf6558e2906a52a7c92595de4c670475d99d04bb56b3935dd1ccd6f2a2255fd",
+        "primitive": "fairness",
+        "public_key_fingerprint": "f5a124b4ff5b3253aa23c917d460cfaed57cec28ecc4b7a43d72785828aa2256",
+        "receipt": {
+          "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAgOs8LcBCNDGtIWBNJ0bywgvXolUFZ+vvHRoMOgA6JY8=\n-----END PUBLIC KEY-----\n",
+          "sha256": "2dccddae8e96f35d15da3665ded1aed685d6e3db64c3051c889011be7dc4741b",
+          "signature_alg": "Ed25519",
+          "signature_b64": "e4O0h4JITUXEcVXjtx/DogU+oVuTJAGWdg8lkEHIeDEfgIsRCyPo6pS9vKhU3dYasv+tzMrekc2hwb46N5fyDA=="
+        },
+        "regulations": [
+          "NYC_LL144",
+          "EU_AI_ACT_ART10"
+        ],
+        "result": {
+          "breach": true,
+          "count": 4,
+          "disparity": 0.25,
+          "nested": {
+            "\u00e9": [
+              1,
+              2.5,
+              null,
+              "\u00fc"
+            ]
+          },
+          "tiny": 1e-07
+        },
+        "schema": "regaudit-fhe.report.v2",
+        "schema_version": "regaudit-fhe.report.v2",
+        "timestamps": [
+          {
+            "issued_at": "2026-10-02T00:00:00+00:00",
+            "issuer": "vector-tsa",
+            "token_b64": "dmVjdG9yLXRva2Vu"
+          }
+        ],
+        "trust_policy_version": 1
+      },
+      "name": "algorithm_version_with_trailing_newline"
+    },
+    {
+      "expect": "format:BAD_VALUE",
+      "input_object": {
+        "algorithm_version": "0.0.8",
+        "audience": [
+          "regulator-a",
+          "regulator-b"
+        ],
+        "audit_run_id": "3f2b1c4e-5a6d-4e7f-8091-a2b3c4d5e6f7",
+        "backend": "plaintext",
+        "dataset_commitment": {
+          "name": "dataset",
+          "sha256": "b277fd623676a525c29b9eb155afc8c9010681814ceafb2d7627f47b9a232576"
+        },
+        "deployment_id": "prod-eu-1",
+        "depth_budget": {
+          "consumed": 2,
+          "declared": 6
+        },
+        "dp": {
+          "epsilon": 1.0,
+          "mechanism": "laplace"
+        },
+        "input_commitments": [
+          {
+            "name": "y_true",
+            "sha256": "b934baf84d947676d1c0ef45dc2bec58c5fe3e4ceb63ef0d7fa536057dc17a67"
+          }
+        ],
+        "issued_at": "2026-10-01T12:00:00+00:00",
+        "issuer": "vector-issuer",
+        "key_id": "vector-key-1",
+        "model_commitment": {
+          "name": "model",
+          "sha256": "9372c470eeadd5ecd9c3c74c2b3cb633f8e2f2fad799250a0f70d652b6b825e4"
+        },
+        "parameter_set": {
+          "backend": "plaintext",
+          "backend_version": "",
+          "coeff_mod_bit_sizes": [],
+          "library_version": "0.0.8",
+          "multiplicative_depth": 6,
+          "poly_modulus_degree": 0,
+          "scaling_factor_bits": 0,
+          "security_bits": 128
+        },
+        "parameter_set_hash": "6cf6558e2906a52a7c92595de4c670475d99d04bb56b3935dd1ccd6f2a2255fd",
+        "primitive": "fairness",
+        "public_key_fingerprint": "f5a124b4ff5b3253aa23c917d460cfaed57cec28ecc4b7a43d72785828aa2256",
+        "receipt": {
+          "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAgOs8LcBCNDGtIWBNJ0bywgvXolUFZ+vvHRoMOgA6JY8=\n-----END PUBLIC KEY-----\n",
+          "sha256": "2dccddae8e96f35d15da3665ded1aed685d6e3db64c3051c889011be7dc4741b\n",
+          "signature_alg": "Ed25519",
+          "signature_b64": "e4O0h4JITUXEcVXjtx/DogU+oVuTJAGWdg8lkEHIeDEfgIsRCyPo6pS9vKhU3dYasv+tzMrekc2hwb46N5fyDA=="
+        },
+        "regulations": [
+          "NYC_LL144",
+          "EU_AI_ACT_ART10"
+        ],
+        "result": {
+          "breach": true,
+          "count": 4,
+          "disparity": 0.25,
+          "nested": {
+            "\u00e9": [
+              1,
+              2.5,
+              null,
+              "\u00fc"
+            ]
+          },
+          "tiny": 1e-07
+        },
+        "schema": "regaudit-fhe.report.v2",
+        "schema_version": "regaudit-fhe.report.v2",
+        "timestamps": [
+          {
+            "issued_at": "2026-10-02T00:00:00+00:00",
+            "issuer": "vector-tsa",
+            "token_b64": "dmVjdG9yLXRva2Vu"
+          }
+        ],
+        "trust_policy_version": 1
+      },
+      "name": "receipt_digest_with_trailing_newline"
+    },
+    {
       "expect": "format:BAD_SCHEMA",
       "input_object": {
         "algorithm_version": "0.0.8",

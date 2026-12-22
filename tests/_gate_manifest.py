@@ -42,8 +42,8 @@ SECURITY_GATE_MODULES: dict[str, dict[str, object]] = {
         "min_tests": 5,
         "why": "report / envelope verification",
     },
-    "tests/test_report_v2.py": {"min_tests": 113, "why": "report / envelope verification"},
-    "tests/test_report_v2_vectors.py": {"min_tests": 38, "why": "report / envelope verification"},
+    "tests/test_report_v2.py": {"min_tests": 131, "why": "report / envelope verification"},
+    "tests/test_report_v2_vectors.py": {"min_tests": 41, "why": "report / envelope verification"},
     "tests/test_canonical_v2.py": {"min_tests": 25, "why": "report / envelope verification"},
     "tests/test_schema_v2.py": {"min_tests": 17, "why": "report / envelope verification"},
     "tests/test_schema_validation.py": {"min_tests": 27, "why": "report / envelope verification"},
@@ -70,10 +70,10 @@ SECURITY_GATE_MODULES: dict[str, dict[str, object]] = {
         "min_tests": 8,
         "why": "report / envelope verification",
     },
-    "tests/test_ai_run.py": {"min_tests": 40, "why": "report / envelope verification"},
-    "tests/test_evidence_policy.py": {"min_tests": 38, "why": "report / envelope verification"},
+    "tests/test_ai_run.py": {"min_tests": 44, "why": "report / envelope verification"},
+    "tests/test_evidence_policy.py": {"min_tests": 39, "why": "report / envelope verification"},
     "tests/test_ai_run_verification_cases.py": {
-        "min_tests": 39,
+        "min_tests": 44,
         "why": "report / envelope verification",
     },
     "tests/test_response_mode.py": {"min_tests": 14, "why": "report / envelope verification"},
@@ -146,8 +146,12 @@ SECURITY_GATE_MODULES: dict[str, dict[str, object]] = {
         "why": "signing key custody: passphrase-encrypted PKCS#8 key for keygen and audit",
     },
     "tests/test_cli_ai_run_buyer.py": {
-        "min_tests": 43,
+        "min_tests": 60,
         "why": "CLI verdict and exit-code contract: trust add --primitive and evaluate",
+    },
+    "tests/test_cli_trust_scope.py": {
+        "min_tests": 26,
+        "why": "trust-store lifecycle edit: trust scope (fingerprint, active keys only, atomic, as_of kept)",
     },
     "tests/test_phase3a_contract.py": {
         "min_tests": 55,

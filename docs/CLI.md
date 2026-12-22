@@ -25,7 +25,7 @@ regaudit-fhe trust add --store trust_store.json --key-id acme-2026 --issuer acme
 regaudit-fhe verify -i report.json --trusted-keys trust_store.json
 ```
 
-`trust add` and `trust retire`/`trust revoke` exit **0** only when the store holds the change and it has been synced to disk,
+`trust add` and `trust retire`/`trust revoke`/`trust scope` exit **0** only when the store holds the change and it has been synced to disk,
 **2** when the change was refused or the write failed before the store was replaced (the old store is intact), and **3** when the
 store or its lock is unusable. Exit **3** with the message `NOT confirmed durable` is the one case where the change *is* in the
 store but a later sync failed: it is not a success. Run the same `trust add` again (an identical repeat is idempotent, replaces nothing and
@@ -43,7 +43,7 @@ regaudit-fhe trust add --store trust_store.json --key-id lab-2026 --issuer examp
 regaudit-fhe evaluate -i report.json --trusted-keys trust_store.json --policy policy.json
 ```
 
-An `ai_run` report is a statement the issuer signs about one AI evaluation run. A trust store entry needs to have `ai_run` named for an `ai_run` report to be trusted. `--primitive` is used to name the primitive that the key is trusted for and more than one can be given. If it is not given, the entry covers the six audit primitives (but not `ai_run`) and if someone uses `verify` on an `ai_run` report it gives `PRIMITIVE_NOT_ALLOWED`. An enrolled entry is never changed. A key that is enrolled without `--primitive ai_run` needs to be enrolled in a new store for an `ai_run` report to be trusted. `trust list` shows the primitives for a scoped entry.
+An `ai_run` report is a statement the issuer signs about one AI evaluation run. A trust store entry needs to have `ai_run` named for an `ai_run` report to be trusted. `--primitive` is used to name the primitive that the key is trusted for and more than one can be given. If it is not given, the entry covers the six audit primitives (but not `ai_run`) and if someone uses `verify` on an `ai_run` report it gives `PRIMITIVE_NOT_ALLOWED`. `trust add` never changes an enrolled entry. To change what primitives an enrolled key is trusted for use `trust scope --store STORE --key-id KEY --fingerprint FP --primitive ai_run`, or `--all-audit-primitives` to go back to the six audit primitives. The fingerprint needs to be the same as the enrolled key's. This is because adding a primitive would mean the key is trusted for more than it was. Only an active key can be changed. Like `trust retire` and `trust revoke` this is a local change in this verifier's file. It keeps a `.prev` backup and the file's mode. It does not move the store's `as_of`. `trust list` shows the primitives for a scoped entry.
 
 A policy file (`policy_version` 1, the format of `regaudit_fhe.evidence_policy`):
 
@@ -66,10 +66,10 @@ A policy file (`policy_version` 1, the format of `regaudit_fhe.evidence_policy`)
 | ---- | ------- |
 | `0` | accepted: the report is trusted and every check of the policy holds |
 | `1` | well-formed report rejected: `NOT_TRUSTED`, `WRONG_PRIMITIVE` or a failed check of the policy (the JSON lists them) |
-| `2` | invalid input or usage: a malformed, unreadable or oversized report or policy file, or an empty `--verifier-id` |
-| `3` | the `--trusted-keys` file is unreadable, malformed or empty, or verification is not possible |
+| `2` | invalid input or usage: a malformed, unreadable or oversized report or policy file, an empty `--verifier-id`, `--replay-db` with replay mode `off`, `--replay-mode` without `--replay-db`, or a `confidential`/`high-assurance` profile without its required options |
+| `3` | the `--trusted-keys` file is unreadable, malformed or empty (or another account could change it, outside development), the `--replay-db` file is unusable, the replay store fails while verifying outside development, or verification is not possible |
 
-Verification in `evaluate` uses the development profile and does not have replay checking. The only age limit is the policy's `max_age_days`. If the evidence is relied on, run `verify` as well using the `--profile` and `--replay-mode` needed. `--verifier-id` checks the report's audience. Without it the audience is not checked.
+By default, the `evaluate` command verifies using the development profile without replay checking. The only age limit is then the policy's `max_age_days`. The options `--profile`, `--max-age-seconds`, `--replay-db` and `--replay-mode` work the same as in `verify` (see the table of options for `verify` below). With `--replay-mode record` the report is checked against the replay file before the policy is applied and recorded only if the decision is accepted. A report that the policy has rejected is not used up and can be presented again. With `check` or `record` a report that is already in the replay file gives `NOT_TRUSTED`, and stderr says it was a replay. `--verifier-id` is used to check the report's audience. If this is not added the audience is not checked in the development profile.
 
 An accepted decision means that a key in your trust store has signed a statement that meets your rules. It does not mean that the metric is true or that the model was tested. A lab can sign a false number with its own key and the policy will accept it. The only check on the number itself is running the evaluation again using your own copy of the model and the data.
 

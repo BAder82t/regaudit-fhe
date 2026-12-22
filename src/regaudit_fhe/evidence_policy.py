@@ -17,10 +17,11 @@ Licensed under AGPL-3.0-or-later.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -29,7 +30,7 @@ from .ai_run import CLAIM_KINDS, PRIMITIVE
 from .canonical import CanonicalError, loads_strict
 from .report_v2 import AuditEnvelopeV2, EnvelopeFormatError, parse_envelope_strict
 from .trust import TrustStore
-from .trusted import verify_trusted
+from .trusted import TrustedVerification, verify_trusted
 from .verification import VerificationPolicy
 
 POLICY_VERSION = 1
@@ -72,10 +73,16 @@ class EvidencePolicy:
 
 @dataclass(frozen=True)
 class PolicyDecision:
-    """Accept or reject. ``reasons`` has one code per failed check, in a fixed order."""
+    """Accept or reject. ``reasons`` has one code per failed check, in a fixed order.
+
+    ``verification`` is the last verification the decision rests on, for a caller that needs to know why it refused
+    (for example ``REPLAY_DETECTED`` or ``REPLAY_STATE_UNAVAILABLE`` behind ``NOT_TRUSTED``). It is not part of
+    ``to_dict()`` or of equality.
+    """
 
     accepted: bool
     reasons: tuple[str, ...]
+    verification: TrustedVerification | None = field(default=None, compare=False, repr=False)
 
     def __bool__(self) -> bool:  # an easy truthiness mistake would be an acceptance bug
         raise TypeError("test PolicyDecision.accepted explicitly")
@@ -215,27 +222,36 @@ def evaluate_evidence(
     Accepted only if verification returns ``TRUSTED`` and every check of the policy holds.
 
     Replay: verification runs first, with ``verification_policy`` as given. If that policy records replays
-    (``replay_mode="record"``), a report that passes verification is recorded before ``policy`` is applied, so it
-    is recorded even when ``policy`` then rejects it. Presenting it again, under this or any other policy that uses
-    the same replay store, gives ``NOT_TRUSTED``, and the decision does not say that the cause was a replay. To
-    evaluate a report without using it up, verify with ``replay_mode="check"`` and record only where the evidence
-    is relied on. With replay checking off (the default) the same report can be evaluated any number of times.
+    (``replay_mode="record"``), the first verification only checks the replay store, and the report is recorded by
+    a second verification that runs only after ``policy`` accepts. A report ``policy`` rejects is therefore not
+    recorded. The record is atomic: if another verifier records the same report in between, the second
+    verification refuses it as a replay and the decision is ``NOT_TRUSTED``, so the report is accepted once. A
+    report already recorded gives ``NOT_TRUSTED`` before ``policy`` runs; ``decision.verification`` says that the
+    cause was ``REPLAY_DETECTED``. With ``replay_mode="check"`` nothing is recorded, and with replay checking off
+    (the default) the same report can be evaluated any number of times. In record mode the report is read twice:
+    pass bytes, text or an envelope, or a mapping that does not change during the call.
 
     Time: ``now`` is used only for the policy's own checks (maximum age and future date). Verification uses the
     clock of ``verification_policy``, which is the real clock by default. To evaluate at a fixed time, set both.
     """
     if not isinstance(policy, EvidencePolicy):
         raise TypeError("policy must be an EvidencePolicy; build one with parse_policy()")
-    verdict = verify_trusted(report, trust_store, policy=verification_policy)
+    record = verification_policy is not None and verification_policy.replay_mode == "record"
+    first = (
+        dataclasses.replace(verification_policy, replay_mode="check")
+        if record and verification_policy is not None
+        else verification_policy
+    )
+    verdict = verify_trusted(report, trust_store, policy=first)
     if not verdict.trusted:
-        return PolicyDecision(False, ("NOT_TRUSTED",))
+        return PolicyDecision(False, ("NOT_TRUSTED",), verdict)
     try:
         source = report.to_dict() if isinstance(report, AuditEnvelopeV2) else report
         env = parse_envelope_strict(source)
     except (EnvelopeFormatError, CanonicalError, json.JSONDecodeError):
-        return PolicyDecision(False, ("NOT_TRUSTED",))
+        return PolicyDecision(False, ("NOT_TRUSTED",), verdict)
     if not isinstance(env, AuditEnvelopeV2) or env.primitive != PRIMITIVE:
-        return PolicyDecision(False, ("WRONG_PRIMITIVE",))
+        return PolicyDecision(False, ("WRONG_PRIMITIVE",), verdict)
 
     clock = now if now is not None else datetime.now(timezone.utc)
     if clock.tzinfo is None or clock.utcoffset() is None:
@@ -259,4 +275,12 @@ def evaluate_evidence(
         code = _rule_code(index, rule, env)
         if code is not None:
             reasons.append(code)
-    return PolicyDecision(not reasons, tuple(reasons))
+    if reasons:
+        return PolicyDecision(False, tuple(reasons), verdict)
+    if record:
+        # Only now is the report used up. This is the same verification as above, in record mode, so every check
+        # runs again at the time of recording and the record itself is atomic in the replay store.
+        verdict = verify_trusted(report, trust_store, policy=verification_policy)
+        if not verdict.trusted:
+            return PolicyDecision(False, ("NOT_TRUSTED",), verdict)
+    return PolicyDecision(True, (), verdict)

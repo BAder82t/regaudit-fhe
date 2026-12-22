@@ -11,6 +11,7 @@ import regaudit_fhe as rf
 from regaudit_fhe.ai_run import ai_run_envelope
 from regaudit_fhe.evidence_policy import (
     EvidencePolicy,
+    PolicyDecision,
     PolicyFormatError,
     evaluate_evidence,
     parse_policy,
@@ -229,6 +230,21 @@ def test_a_report_of_another_primitive_is_refused():
 def test_malformed_report_is_a_rejection_not_an_exception():
     d = _run("{not json", _policy(), _store(_signer()))
     assert not d.accepted and "NOT_TRUSTED" in d.reasons
+
+
+def test_the_decision_carries_the_verification_it_rests_on():
+    """For a caller that needs to know why verification refused (a replay, an unusable replay store). It is not part
+    of the decision's dict or of its equality."""
+    s = _signer()
+    accepted = _run(_report(s), _policy(), _store(s))
+    assert accepted.verification.trusted
+    assert accepted.to_dict() == {"accepted": True, "reasons": []}
+    assert accepted == PolicyDecision(True, ())
+    refused = _run(_report(s), _policy(), _store(_signer(key_id="other")))
+    assert refused.reasons == ("NOT_TRUSTED",) and not refused.verification.trusted
+    assert refused.verification.reasons == ("ISSUER_UNKNOWN",)
+    rejected = _run(_report(s, value=0.8), _policy(), _store(s))
+    assert rejected.reasons == ("RULE_0_THRESHOLD_NOT_MET",) and rejected.verification.trusted
 
 
 def test_a_policy_cannot_enrol_an_issuer():
