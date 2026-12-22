@@ -896,6 +896,17 @@ def _write_profile_notice(profile: str) -> None:
         )
 
 
+def _unread_replay_db(db: str, explicit: bool) -> str:
+    """The usage error for --replay-db with replay mode off (verify and evaluate)."""
+    how = "was set explicitly" if explicit else "is the default"
+    return (
+        f"--replay-db {db!r} was given but the replay mode is 'off' (it {how}), so replay "
+        "protection is disabled and the file would never be read or written. To enable it, pass "
+        "--replay-mode check (detect a replay without recording this report) or --replay-mode record "
+        "(also record it as seen). To run without replay protection, remove --replay-db.\n"
+    )
+
+
 def _cmd_verify(args: argparse.Namespace) -> int:
     """Exit 0 only if the report is accepted under the selected policy.
 
@@ -921,13 +932,7 @@ def _cmd_verify(args: argparse.Namespace) -> int:
         args.replay_mode = "off"
     if args.replay_db and args.replay_mode == "off":
         # A replay file that nothing consults is a misconfiguration: the operator believes replays are caught.
-        how = "was set explicitly" if replay_mode_explicit else "is the default"
-        sys.stderr.write(
-            f"--replay-db {args.replay_db!r} was given but the replay mode is 'off' (it {how}), so replay "
-            "protection is disabled and the file would never be read or written. To enable it, pass "
-            "--replay-mode check (detect a replay without recording this report) or --replay-mode record "
-            "(also record it as seen). To run without replay protection, remove --replay-db.\n"
-        )
+        sys.stderr.write(_unread_replay_db(args.replay_db, replay_mode_explicit))
         return 2
     try:
         env = parse_envelope_strict(_read_report(args.input))
@@ -1054,28 +1059,58 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     return 0 if result.accepted else 1
 
 
-EVALUATE_NOTICE = (
+EVALUATE_MEANING = (
     "A passing decision means: a trusted issuer signed a statement that meets your rules. It does not mean the model "
     "was tested, the metric is true, or any regulation is satisfied.\n"
+)
+EVALUATE_NOTICE = EVALUATE_MEANING + (
     "note: evaluate verifies under the development profile, without replay checking, and the policy's max_age_days "
-    "is the only age limit. Where the evidence is relied on, also run 'regaudit-fhe verify' with the --profile and "
-    "--replay-mode you need.\n"
+    "is the only age limit. Where the evidence is relied on, use --profile, --max-age-seconds and --replay-mode.\n"
 )
 REFUSED_BEFORE_POLICY_HINT = (
     "not accepted: NOT_TRUSTED. Verification refused the report before the policy was applied. Run "
     "'regaudit-fhe verify' on the same report with the same --trusted-keys to see why.\n"
 )
+REPLAYED_HINT = (
+    "not accepted: NOT_TRUSTED. This report is already recorded in --replay-db (same key id and audit_run_id), so "
+    "presenting it again is a replay.\n"
+)
+REPLAY_NOTE = {
+    "check": "The report was checked against --replay-db and not recorded in it.",
+    "record": "A report is recorded in --replay-db only when the decision accepts it.",
+}
+
+
+def _evaluate_notice(profile: str, replay_mode: str, max_age_seconds: float | None) -> str:
+    if profile == "development" and replay_mode == "off" and max_age_seconds is None:
+        return EVALUATE_NOTICE
+    age = "" if max_age_seconds is None else f", maximum age {max_age_seconds:g} seconds"
+    replay = f" {REPLAY_NOTE[replay_mode]}" if replay_mode in REPLAY_NOTE else ""
+    return EVALUATE_MEANING + (
+        f"note: evaluate verified under the {profile} profile, replay mode {replay_mode}{age}.{replay} The checks a "
+        "profile enforces are listed in docs/TRUST_SPEC.md.\n"
+    )
 
 
 def _cmd_evaluate(args: argparse.Namespace) -> int:
     """Verify an ai_run report, then apply a buyer's policy (``evaluate_evidence``).
 
     0 accepted | 1 well-formed report rejected (not trusted, wrong primitive or a policy check failed) | 2 invalid
-    input or command usage (malformed report or policy, unreadable file, invalid option) | 3 the trust store given is
-    unusable or verification is not possible. stdout carries the JSON decision for exit 0 and 1 only.
+    input or command usage (malformed report or policy, unreadable file, invalid option or combination of options) |
+    3 the trust store or replay store given is unusable, or verification is not possible. stdout carries the JSON
+    decision for exit 0 and 1 only. With --replay-mode record the report is recorded only when it is accepted.
     """
     from .evidence_policy import PolicyFormatError, evaluate_evidence, parse_policy
 
+    replay_mode_explicit = args.replay_mode is not None
+    replay_mode = args.replay_mode or "off"
+    if args.replay_db and replay_mode == "off":
+        sys.stderr.write(_unread_replay_db(args.replay_db, replay_mode_explicit))
+        return 2
+    if replay_mode != "off" and not args.replay_db:
+        sys.stderr.write("--replay-mode requires --replay-db\n")
+        return 2
+    strict = args.profile != "development"
     try:
         report = _read_report(args.input)
     except OSError as exc:
@@ -1097,21 +1132,40 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
         sys.stderr.write(f"--policy: {exc}\n")
         return 2
     try:
-        trust_store = TrustStore.from_json(args.trusted_keys.strip(), private_storage=False)
+        trust_store = TrustStore.from_json(args.trusted_keys.strip(), private_storage=strict)
     except TrustStoreError as exc:
         sys.stderr.write(f"--trusted-keys: {exc}\n")
         return 3
-    if trust_store.storage_problem is not None:
+    if trust_store.storage_problem is not None:  # only a development policy gets here
         sys.stderr.write(
             f"warning: another account could change which keys --trusted-keys trusts: {trust_store.storage_problem}\n"
         )
+    replay_cache: SqliteReplayCache | None = None
+    if replay_mode != "off":
+        try:
+            replay_cache = SqliteReplayCache(args.replay_db, private_storage=strict)
+        except ReplayStateError as exc:
+            sys.stderr.write(f"--replay-db: {exc}\n")
+            return 3
+    try:
+        verification_policy = VerificationPolicy(
+            profile=args.profile,
+            trust_store=trust_store,
+            verifier_id=args.verifier_id,
+            max_age=timedelta(seconds=args.max_age_seconds) if args.max_age_seconds else None,
+            replay_cache=replay_cache,
+            replay_mode=replay_mode,
+        )
+    except PolicyError as exc:
+        sys.stderr.write(f"invalid configuration: {exc}\n")
+        return 2
     _write_store_notices(trust_store)
     try:
         decision = evaluate_evidence(
             report,  # bytes: what is verified is what the policy reads
             trust_store,
             policy,
-            verification_policy=VerificationPolicy(verifier_id=args.verifier_id),
+            verification_policy=verification_policy,
         )
     except PolicyError as exc:
         sys.stderr.write(f"invalid configuration: {exc}\n")
@@ -1119,13 +1173,26 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
     except VerificationUnavailable as exc:
         sys.stderr.write(f"verification not possible: {exc}\n")
         return 3
+    checked = decision.verification.result if decision.verification is not None else None
+    if checked is not None and "REPLAY_STATE_UNAVAILABLE" in checked.blocking_reasons:
+        # The replay store failed while verifying: no verdict on the report (3, not 1), as in verify.
+        sys.stderr.write("verification not possible: the replay store was unavailable\n")
+        return 3
     payload = decision.to_dict()
     payload["report_sha256"] = hashlib.sha256(report).hexdigest()
     payload["policy_sha256"] = hashlib.sha256(policy_bytes).hexdigest()
     print(json.dumps(payload, indent=2))
+    if checked is not None and "REPLAY_STATE_UNAVAILABLE" in checked.reasons:
+        sys.stderr.write(
+            "warning: the replay store could not be used, so this report was not checked against --replay-db or "
+            "recorded in it. Under the development profile that is a note, as in verify; any other profile answers 3.\n"
+        )
     if "NOT_TRUSTED" in decision.reasons:
-        sys.stderr.write(REFUSED_BEFORE_POLICY_HINT)
-    sys.stderr.write(EVALUATE_NOTICE)
+        replayed = (
+            decision.verification is not None and "REPLAY_DETECTED" in decision.verification.reasons
+        )
+        sys.stderr.write(REPLAYED_HINT if replayed else REFUSED_BEFORE_POLICY_HINT)
+    sys.stderr.write(_evaluate_notice(args.profile, replay_mode, args.max_age_seconds))
     return 0 if decision.accepted else 1
 
 
@@ -1341,9 +1408,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Verify an ai_run report against a trust store, then apply your policy file (exit 0 only if accepted).",
         description="Verify an ai_run report against your trust store, then apply your policy file. A passing "
         "decision means a trusted issuer signed a statement that meets your rules, not that the statement is true. "
-        "Verification uses the development profile, without replay checking.",
+        "Verification uses the development profile without replay checking unless --profile and --replay-mode say "
+        "otherwise. With --replay-mode record a report is recorded only when it is accepted.",
         epilog="Exit codes: 0 accepted; 1 rejected (not trusted, wrong primitive or a policy check failed); "
-        "2 invalid input or usage; 3 the trust store is unusable or verification is not possible.",
+        "2 invalid input or usage; 3 the trust store or replay store is unusable or verification is not possible.",
     )
     evaluate_p.add_argument("--input", "-i", required=True, help="ai_run report JSON.")
     evaluate_p.add_argument(
@@ -1360,7 +1428,31 @@ def build_parser() -> argparse.ArgumentParser:
     evaluate_p.add_argument(
         "--verifier-id",
         help="This verifier's audience identifier. With it, a report whose audience does not include it is "
-        "refused. Without it the audience is not checked, as in verify under the development profile.",
+        "refused. Without it the audience is not checked under the development profile, as in verify.",
+    )
+    evaluate_p.add_argument(
+        "--profile",
+        choices=PROFILES,
+        default="development",
+        help="Verification profile, as in verify (default: development, which is not a high-assurance profile). "
+        "confidential and high-assurance need --max-age-seconds and the replay options; high-assurance also needs "
+        "--verifier-id.",
+    )
+    evaluate_p.add_argument(
+        "--max-age-seconds",
+        type=_positive_seconds,
+        help="Refuse reports older than this many seconds, at verification (before the policy's max_age_days).",
+    )
+    evaluate_p.add_argument(
+        "--replay-db", help="sqlite file for the local persistent replay cache."
+    )
+    evaluate_p.add_argument(
+        "--replay-mode",
+        choices=("off", "check", "record"),
+        default=None,
+        help="Local replay detection (default: off). 'check' refuses a report already recorded in --replay-db. "
+        "'record' also records the report, only when the decision accepts it, so a report your policy rejects is "
+        "not used up. Local only; not a global single-use guarantee. --replay-db with mode off is a usage error.",
     )
     evaluate_p.set_defaults(func=_cmd_evaluate)
     add_revocation_parsers(sub)

@@ -66,10 +66,10 @@ A policy file (`policy_version` 1, the format of `regaudit_fhe.evidence_policy`)
 | ---- | ------- |
 | `0` | accepted: the report is trusted and every check of the policy holds |
 | `1` | well-formed report rejected: `NOT_TRUSTED`, `WRONG_PRIMITIVE` or a failed check of the policy (the JSON lists them) |
-| `2` | invalid input or usage: a malformed, unreadable or oversized report or policy file, or an empty `--verifier-id` |
-| `3` | the `--trusted-keys` file is unreadable, malformed or empty, or verification is not possible |
+| `2` | invalid input or usage: a malformed, unreadable or oversized report or policy file, an empty `--verifier-id`, `--replay-db` with replay mode `off`, `--replay-mode` without `--replay-db`, or a `confidential`/`high-assurance` profile without its required options |
+| `3` | the `--trusted-keys` file is unreadable, malformed or empty (or another account could change it, outside development), the `--replay-db` file is unusable, the replay store fails while verifying outside development, or verification is not possible |
 
-Verification in `evaluate` uses the development profile and does not have replay checking. The only age limit is the policy's `max_age_days`. If the evidence is relied on, run `verify` as well using the `--profile` and `--replay-mode` needed. `--verifier-id` checks the report's audience. Without it the audience is not checked.
+By default, the `evaluate` command verifies using the development profile without replay checking. The only age limit is then the policy's `max_age_days`. The options `--profile`, `--max-age-seconds`, `--replay-db` and `--replay-mode` work the same as in `verify` (see the table of options for `verify` below). With `--replay-mode record` the report is checked against the replay file before the policy is applied and recorded only if the decision is accepted. A report that the policy has rejected is not used up and can be presented again. With `check` or `record` a report that is already in the replay file gives `NOT_TRUSTED`, and stderr says it was a replay. `--verifier-id` is used to check the report's audience. If this is not added the audience is not checked in the development profile.
 
 An accepted decision means that a key in your trust store has signed a statement that meets your rules. It does not mean that the metric is true or that the model was tested. A lab can sign a false number with its own key and the policy will accept it. The only check on the number itself is running the evaluation again using your own copy of the model and the data.
 
