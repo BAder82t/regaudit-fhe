@@ -97,8 +97,25 @@ Scripts that treated empty stderr on success as a signal need to read the exit c
 
 `--response-format v2` adds the same statements to stdout as `claim_assessment`. See [API.md](API.md).
 
+To encrypt the key use the `--passphrase-file FILE` or `--passphrase-env NAME` option when calling `keygen`. This
+writes the key as an encrypted PKCS#8 PEM using PBES2 with the PBKDF2-HMAC-SHA256 algorithm at 600,000 iterations and
+AES-256-CBC. OpenSSL can also be used to read this file. To sign using this key use the
+`--signing-key-passphrase-file FILE` or `--signing-key-passphrase-env NAME` option when calling `audit`.
+
+The passphrase is the whole file or variable with just one final line end removed. It needs to be UTF-8 text without a
+byte order mark. It cannot be empty and cannot be more than 1023 bytes. A file for the passphrase cannot give any
+access to group or others (mode 0600 for example), the same as the key. There is no option to take the passphrase in
+the command line since other accounts can view the command line in the process list. A variable is passed on to all
+programs the shell starts so use the file where you can.
+
+`audit` exits 2 if an encrypted key is given without a passphrase or if the passphrase is wrong. It also exits 2 if a
+passphrase is given for an unencrypted key. There is no command in the CLI that allows us to encrypt an existing key.
+The encryption only protects a copied key file as well as the passphrase does. Any person with the file and the
+correct passphrase can sign as the issuer. The experimental `revocation` commands are still only able to load
+unencrypted keys.
+
 Without the `--signing-key` options, `regaudit-fhe audit` still emits `report.v1` signed by
-an ephemeral key, which can only ever verify as `SELF_SIGNED_ONLY`. The CLI key file is an
+an ephemeral key, which can only ever verify as `SELF_SIGNED_ONLY`. Without a passphrase the CLI key file is an
 unencrypted PEM for evaluation; for production use a KMS/HSM-backed signer through the
 library. Whoever can read that file can sign as the issuer: keep it mode 0600 (the CLI refuses a group- or other-readable
 file), off shared or synced folders, and treat `trust add` as enrolment only; it is not a key-lifecycle or revocation system

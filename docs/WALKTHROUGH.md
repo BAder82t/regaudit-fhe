@@ -28,7 +28,8 @@ regaudit-fhe keygen --key-id acme-2026 --issuer "Acme Bank" \
 ```
 
 stderr carries a reminder that the private key is an **unencrypted** PEM (mode 0600); keep it out of version control
-and shared folders. stdout (saved in `keygen.json`) is:
+and shared folders. To encrypt the key with a passphrase add `--passphrase-file FILE` to `keygen`, and `audit` then
+needs `--signing-key-passphrase-file FILE` (see [CLI.md](CLI.md)). stdout (saved in `keygen.json`) is:
 
 ```json
 {
@@ -225,8 +226,9 @@ forward verdict output to places the report's contents should not go. The free-f
 
 ## 9. Limits to keep in mind
 
-* The private key file is an unencrypted PEM; whoever can read it can sign as the issuer. For production use a
-  KMS/HSM-backed signer through the library.
+* The private key file here is an unencrypted PEM; whoever can read it can sign as the issuer.
+  `keygen --passphrase-file` encrypts it, which protects a copied file only as well as the passphrase does. For
+  production use a KMS/HSM-backed signer through the library.
 * A trust store is a local file. There is no authoritative revocation or rotation service.
 * Resource limits help but do not replace a reverse proxy in front of `regaudit-fhe serve`.
 * The releases rely on AI-assisted testing and review. There is no independent external security audit and no

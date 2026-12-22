@@ -41,6 +41,7 @@ from . import (
     audit_provenance,
     claim_labels,
 )
+from ._key_file import PassphraseError, encrypted_pkcs8_pem, passphrase_from_text
 from ._keys import load_ed25519_public_key, spki_fingerprint
 from ._limits import active_limits, check_primitive_cost
 from ._store_write import (
@@ -260,8 +261,48 @@ def _cmd_audit(args: argparse.Namespace) -> int:
     return 0
 
 
+ENCRYPTED_PEM = b"-----BEGIN ENCRYPTED PRIVATE KEY-----"
+# The header of an encrypted key in OpenSSL's traditional (pre-PKCS#8) format. Such a key is never Ed25519.
+TRADITIONAL_ENCRYPTED_PEM = b"Proc-Type: 4,ENCRYPTED"
+MAX_PASSPHRASE_FILE_BYTES = 4096
+
+
+def _read_passphrase(
+    file: str | None, env: str | None, file_flag: str, env_flag: str
+) -> bytes | None:
+    """The passphrase from a file (not readable by other accounts) or an environment variable, or None.
+
+    Never from the command line, where other local users can see it. Raises PassphraseError with a message that
+    names the option and never includes the passphrase.
+    """
+    if file is not None:
+        try:
+            raw = _read_private_file(file, MAX_PASSPHRASE_FILE_BYTES + 1)
+        except OSError as exc:
+            raise PassphraseError(f"cannot read {file_flag} {file!r}: {exc}") from exc
+        return passphrase_from_text(raw, f"{file_flag} {file!r}")
+    if env is not None:
+        value = os.environ.get(env)
+        if not value:
+            raise PassphraseError(
+                f"{env_flag}: the environment variable {env} is not set or is empty"
+            )
+        return passphrase_from_text(
+            value.encode("utf-8", "surrogateescape"), f"{env_flag}: the environment variable {env}"
+        )
+    return None
+
+
 def _signing_args(args: argparse.Namespace) -> Signer | int | None:
     """Return a Signer for ``--signing-key``, None for the legacy ephemeral path, or an exit code."""
+    passphrase_given = (
+        args.signing_key_passphrase_file is not None or args.signing_key_passphrase_env is not None
+    )
+    if passphrase_given and not args.signing_key:
+        sys.stderr.write(
+            "--signing-key-passphrase-file and --signing-key-passphrase-env need --signing-key\n"
+        )
+        return 2
     given = [
         name
         for name in ("signing_key", "key_id", "issuer", "deployment_id")
@@ -289,30 +330,93 @@ def _signing_args(args: argparse.Namespace) -> Signer | int | None:
         )
         return 2
     try:
-        _check_private_key_mode(args.signing_key)
-        pem = Path(args.signing_key).read_bytes()
+        pem = _read_private_file(args.signing_key)
     except OSError as exc:
         sys.stderr.write(f"cannot read signing key {args.signing_key!r}: {exc}\n")
         return 2
     try:
-        return Signer.from_pem(
-            issuer=args.issuer, key_id=args.key_id, private_pem=pem, password=None
+        passphrase = _read_passphrase(
+            args.signing_key_passphrase_file,
+            args.signing_key_passphrase_env,
+            "--signing-key-passphrase-file",
+            "--signing-key-passphrase-env",
         )
+    except PassphraseError as exc:
+        sys.stderr.write(f"{exc}\n")
+        return 2
+    encrypted = ENCRYPTED_PEM in pem or TRADITIONAL_ENCRYPTED_PEM in pem
+    if encrypted and passphrase is None:
+        sys.stderr.write(
+            f"{args.signing_key!r} is an encrypted key: pass --signing-key-passphrase-file FILE or "
+            "--signing-key-passphrase-env NAME\n"
+        )
+        return 2
+    if not encrypted and passphrase is not None:
+        sys.stderr.write(
+            f"{args.signing_key!r} is not encrypted, but a passphrase was given. Drop the passphrase option, or "
+            "create an encrypted key with 'regaudit-fhe keygen --passphrase-file FILE'.\n"
+        )
+        return 2
+    if not encrypted:
+        try:
+            return Signer.from_pem(
+                issuer=args.issuer, key_id=args.key_id, private_pem=pem, password=None
+            )
+        except (ValueError, TypeError) as exc:
+            sys.stderr.write(
+                f"cannot load {args.signing_key!r} as an unencrypted Ed25519 private key (PEM): "
+                f"{type(exc).__name__}\n"
+            )
+            return 2
+    try:
+        private_key = serialization.load_pem_private_key(pem, password=passphrase)
     except (ValueError, TypeError) as exc:
         sys.stderr.write(
-            f"cannot load {args.signing_key!r} as an unencrypted Ed25519 private key (PEM): "
+            f"cannot open {args.signing_key!r}: wrong passphrase, or the file is damaged: "
             f"{type(exc).__name__}\n"
         )
         return 2
+    if not isinstance(private_key, Ed25519PrivateKey):
+        sys.stderr.write(
+            f"{args.signing_key!r} opened with the passphrase, but it is not an Ed25519 private key; "
+            "reports are signed with Ed25519 only\n"
+        )
+        return 2
+    return Signer(
+        issuer=args.issuer,
+        key_id=args.key_id,
+        private_key=private_key,
+        public_key=private_key.public_key(),
+    )
 
 
-def _check_private_key_mode(path: str) -> None:
-    """Refuse a private key that other local users can read (like ssh does)."""
-    if os.name != "posix":
-        return
-    mode = stat.S_IMODE(Path(path).stat().st_mode)
-    if mode & 0o077:
-        raise OSError(f"permissions {mode:04o} are too open; run: chmod 600 {path}")
+def _read_private_file(path: str, limit: int | None = None) -> bytes:
+    """The bytes of a private file that other local users cannot read (like ssh does).
+
+    The file is opened once and the checks run on what was opened, so a file swapped in between a check and
+    the read is never used. A symlink is followed and its target is checked. A regular file or a pipe (as
+    from ``<(command)``) is read; a directory, device or socket is refused. The open does not wait for a
+    writer, so a named FIFO that nobody writes to reads as empty instead of blocking. At most ``limit``
+    bytes are read when one is given.
+    """
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+    try:
+        info = os.fstat(fd)
+        if not (stat.S_ISREG(info.st_mode) or stat.S_ISFIFO(info.st_mode)):
+            raise OSError(f"{path!r} is not a regular file or a pipe")
+        mode = stat.S_IMODE(info.st_mode)
+        if os.name == "posix" and mode & 0o077:
+            raise OSError(f"permissions {mode:04o} are too open; run: chmod 600 {path}")
+        if stat.S_ISFIFO(info.st_mode):
+            import fcntl  # POSIX only, like FIFOs
+
+            # Read a pipe in blocking mode so data still being written is waited for. With no writer the
+            # read returns end-of-file at once.
+            fcntl.fcntl(fd, fcntl.F_SETFL, fcntl.fcntl(fd, fcntl.F_GETFL) & ~os.O_NONBLOCK)
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            return handle.read() if limit is None else handle.read(limit)
+    finally:
+        os.close(fd)
 
 
 def _write_new_file(path: str, data: bytes, mode: int) -> None:
@@ -336,12 +440,22 @@ def _cmd_keygen(args: argparse.Namespace) -> int:
     if os.path.abspath(args.private_key) == os.path.abspath(args.public_key):
         sys.stderr.write("--private-key and --public-key must be different files\n")
         return 2
+    try:
+        passphrase = _read_passphrase(
+            args.passphrase_file, args.passphrase_env, "--passphrase-file", "--passphrase-env"
+        )
+    except PassphraseError as exc:
+        sys.stderr.write(f"{exc}; nothing created\n")
+        return 2
     key = Ed25519PrivateKey.generate()
-    private_pem = key.private_bytes(
-        serialization.Encoding.PEM,
-        serialization.PrivateFormat.PKCS8,
-        serialization.NoEncryption(),
-    )
+    if passphrase is None:
+        private_pem = key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    else:
+        private_pem = encrypted_pkcs8_pem(key, passphrase)
     public_pem = key.public_key().public_bytes(
         serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
     )
@@ -362,25 +476,32 @@ def _cmd_keygen(args: argparse.Namespace) -> int:
         )
         return 2
     fingerprint = spki_fingerprint(public_pem.decode("ascii"))
-    print(
-        json.dumps(
-            {
-                "key_id": args.key_id,
-                "issuer": args.issuer,
-                "algorithm": "ed25519",
-                "fingerprint_sha256": fingerprint,
-                "private_key": args.private_key,
-                "public_key": args.public_key,
-            },
-            indent=2,
+    result: dict[str, Any] = {
+        "key_id": args.key_id,
+        "issuer": args.issuer,
+        "algorithm": "ed25519",
+        "fingerprint_sha256": fingerprint,
+        "private_key": args.private_key,
+        "public_key": args.public_key,
+    }
+    if passphrase is not None:
+        result["encrypted"] = True
+    print(json.dumps(result, indent=2))
+    if passphrase is None:
+        sys.stderr.write(
+            "The private key is an UNENCRYPTED file (mode 0600). Keep it out of version control and "
+            "backups you do not control; to encrypt a new key with a passphrase use --passphrase-file or "
+            "--passphrase-env; for production use a KMS/HSM-backed signer through the library. Give the verifier "
+            "the PUBLIC key and this fingerprint over a channel you trust, then have them run: regaudit-fhe trust add\n"
         )
-    )
-    sys.stderr.write(
-        "The private key is an UNENCRYPTED file (mode 0600). Keep it out of version control and "
-        "backups you do not control; for production use a KMS/HSM-backed signer through the "
-        "library. Give the verifier the PUBLIC key and this fingerprint over a channel you "
-        "trust, then have them run: regaudit-fhe trust add\n"
-    )
+    else:
+        sys.stderr.write(
+            "The private key is encrypted with your passphrase (PKCS#8, PBKDF2-HMAC-SHA256 at 600,000 iterations, "
+            "AES-256-CBC; mode 0600). Anyone with the file and the passphrase can sign as the issuer, so keep the "
+            "passphrase somewhere else; for production use a KMS/HSM-backed signer through the library. Give the "
+            "verifier the PUBLIC key and this fingerprint over a channel you trust, then have them run: "
+            "regaudit-fhe trust add\n"
+        )
     return 0
 
 
@@ -1231,6 +1352,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="Verifier identifier the report is meant for (repeatable); a verifier running with "
         "a different --verifier-id refuses it.",
     )
+    audit_passphrase = audit.add_mutually_exclusive_group()
+    audit_passphrase.add_argument(
+        "--signing-key-passphrase-file",
+        help="File holding the passphrase of an encrypted --signing-key (the whole file, one final line ending "
+        "removed; no access for group or others). Never pass a "
+        "passphrase on the command line.",
+    )
+    audit_passphrase.add_argument(
+        "--signing-key-passphrase-env",
+        metavar="NAME",
+        help="Name of the environment variable holding the passphrase of an encrypted --signing-key.",
+    )
     audit.set_defaults(func=_cmd_audit)
 
     keygen = sub.add_parser(
@@ -1241,6 +1374,18 @@ def build_parser() -> argparse.ArgumentParser:
     keygen.add_argument("--issuer", required=True)
     keygen.add_argument("--private-key", required=True, help="New file for the private key (0600).")
     keygen.add_argument("--public-key", required=True, help="New file for the public key (PEM).")
+    keygen_passphrase = keygen.add_mutually_exclusive_group()
+    keygen_passphrase.add_argument(
+        "--passphrase-file",
+        help="Encrypt the private key with the passphrase in this file (the whole file, one final line ending "
+        "removed; no access for group or others): PKCS#8, "
+        "PBKDF2-HMAC-SHA256 at 600,000 iterations, AES-256-CBC. Without a passphrase option the key is unencrypted.",
+    )
+    keygen_passphrase.add_argument(
+        "--passphrase-env",
+        metavar="NAME",
+        help="Encrypt the private key with the passphrase in this environment variable.",
+    )
     keygen.set_defaults(func=_cmd_keygen)
 
     trust = sub.add_parser("trust", help="Manage a verifier's trust store.")

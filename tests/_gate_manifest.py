@@ -141,6 +141,10 @@ SECURITY_GATE_MODULES: dict[str, dict[str, object]] = {
         "min_tests": 10,
         "why": "CLI verdict and exit-code contract",
     },
+    "tests/test_cli_signing_key_passphrase.py": {
+        "min_tests": 40,
+        "why": "signing key custody: passphrase-encrypted PKCS#8 key for keygen and audit",
+    },
     "tests/test_cli_ai_run_buyer.py": {
         "min_tests": 60,
         "why": "CLI verdict and exit-code contract: trust add --primitive and evaluate",
@@ -255,6 +259,17 @@ EXPECTED_SKIPS: list[dict[str, object]] = [
         "note": "Linux-only ACL test for trust add; runs on the Ubuntu CI entries, where a skip fails the gate",
     },
     {
+        "id": "linux-pipe-mode",
+        "kind": "platform",
+        "reason": "^a pipe is mode 0600 on Linux, 0660 on macOS$",
+        "nodeid": [
+            "tests/test_cli_signing_key_passphrase.py::test_a_passphrase_from_a_pipe_is_read"
+        ],
+        "when": {"platform_not": ["linux"]},
+        "gate_ok": True,
+        "note": "reading a passphrase from a pipe; runs on the Ubuntu CI entries, where a skip fails the gate",
+    },
+    {
         "id": "posix-only-tests",
         "kind": "platform",
         "reason": "^(POSIX permissions|flock and SIGKILL)$",
@@ -270,6 +285,7 @@ EXPECTED_SKIPS: list[dict[str, object]] = [
         "nodeid": [
             "tests/test_trust_add_storage.py::*",
             "tests/test_trust_lifecycle_qualification.py::*",
+            "tests/test_cli_signing_key_passphrase.py::*",
         ],
         "when": {"os_name_not": ["posix"]},
         "gate_ok": True,
@@ -279,7 +295,10 @@ EXPECTED_SKIPS: list[dict[str, object]] = [
         "id": "no-mkfifo",
         "kind": "platform",
         "reason": "^needs mkfifo$",
-        "nodeid": ["tests/test_trust_lifecycle_qualification.py::*"],
+        "nodeid": [
+            "tests/test_trust_lifecycle_qualification.py::*",
+            "tests/test_cli_signing_key_passphrase.py::*",
+        ],
         "when": {"absent_attr": ["mkfifo"]},
         "gate_ok": True,
         "note": "named pipes are not available on this platform",
