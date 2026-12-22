@@ -159,6 +159,16 @@ the level are only exercised against stand-ins here. The chain is still signed e
 **Reports already signed.** They verify as before. A `192`, a `256`, a fixed-default chain or a doubled batch size in an old report cannot be told
 from a correct value by looking at it. Treat `security_bits` as a declaration ([REPORT_FORMAT.md](REPORT_FORMAT.md#what-parameter_set-and-security_bits-mean)).
 
+## `/v1/audit` checks the token before it reads the body
+
+0.3.0 authenticates a `/v1/audit` caller before it reads the body. A client that sends no token or a token without `audit:run` now gets a `401` or
+`403` response even if its body is malformed, stalls, or is over the limit without a `Content-Length`. In 0.2 this client got a `422`, `408` or `413`
+response, or `503` while the body budget was used up. A client with a valid token does not see any changes. A client that is refused while it is still sending a large body can get a broken pipe or a
+reset, so it should read the answer even when its write fails. To keep the order used in 0.2 set `REGAUDIT_FHE_AUTH_BEFORE_BODY=0`.
+
+The variable now only takes the values `0` or `1`. Before, a value such as `true` or `yes` would be considered off. The server now refuses to start if
+given such a value.
+
 ## `verify --strict` is now a usage error
 
 `regaudit-fhe verify --strict` used to be accepted and ignored: it selected no profile and changed no verdict. It now exits 2 with a message that names `--profile <name>` and lists the valid profile names (`development`, `confidential`, `high-assurance`, `secure-v1`). It prints no verdict, and it does not select a profile; it will not become an alias for one.

@@ -95,7 +95,7 @@ SECURITY_GATE_MODULES: dict[str, dict[str, object]] = {
         "why": "parser and input limits",
     },
     "tests/test_defensive_patch_011.py": {"min_tests": 34, "why": "parser and input limits"},
-    "tests/test_server_body_limits.py": {"min_tests": 10, "why": "parser and input limits"},
+    "tests/test_server_body_limits.py": {"min_tests": 12, "why": "parser and input limits"},
     # CLI verdict and exit-code contract (real processes)
     "tests/test_cli_verify_exit_codes.py": {
         "min_tests": 47,

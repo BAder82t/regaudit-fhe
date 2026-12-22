@@ -4127,8 +4127,10 @@
     "test_an_invalid_content_length_is_a_400": "b9a164fe3037cd496d1b4a93a256761bd8f016e3d3886c98cc9ebbeef174eb5f",
     "test_an_overflow_inside_a_primitive_is_a_422_not_a_500": "fca29be652f91b162a6d2f90aa3fbd4392491fca843ef00f56eb988d5f6b36a4",
     "test_an_oversized_chunked_body_is_cut_off_early_on_the_audit_route": "e8adf8c15ff45b04401b6dc8019b941c3f1c02ab657439d41837c54889989a85",
-    "test_an_oversized_chunked_body_is_refused_before_authentication": "f00ac4820cbed480f2215fdd35c2c63b1ec776726754de007c9657b7e91a603b",
+    "test_an_oversized_chunked_body_is_refused_before_authentication": "7b058d7ae4e502662ea270a958a4fe4e423ad1e52ad772ac2b457c1c1a2eea03",
     "test_an_oversized_content_length_is_refused_without_reading_the_body": "f93a69f39cf7d26f63b42886059a29b6b59107db3018e23bcf950ef061f18bfc",
+    "test_by_default_an_authenticated_oversized_chunked_body_is_still_refused_early": "2550516210d3eb94bfab1e83b699a8abb22c0ddcb458e34ae3cf2daa3f37a9a7",
+    "test_by_default_an_unauthenticated_oversized_chunked_body_is_not_read": "ef19b5412e47d1db7896682cdaedadb0ec0a033e998ad1b99d2114c4e5f2a570",
     "test_the_limit_also_applies_to_the_verify_route_and_to_get_requests_are_unaffected": "304b08122241a6480354b0df63b83d4d4bd956ec579d6952985e1fe95cfa2b33",
     "test_the_rejection_log_carries_the_exception_class_but_never_its_text": "2cc5fc78803523269c4a8eddf3dd3c10e0c9caf6896a992fef1d100b0c5cd65a",
     "test_unequal_array_lengths_are_a_422_not_a_500": "586ef67ff80c45559ed2453ebf849590933428e8d5f3a2c8af04e50a7174e11d"
@@ -4141,6 +4143,8 @@
     "test_an_oversized_chunked_body_is_cut_off_early_on_the_audit_route",
     "test_an_oversized_chunked_body_is_refused_before_authentication",
     "test_an_oversized_content_length_is_refused_without_reading_the_body",
+    "test_by_default_an_authenticated_oversized_chunked_body_is_still_refused_early",
+    "test_by_default_an_unauthenticated_oversized_chunked_body_is_not_read",
     "test_the_limit_also_applies_to_the_verify_route_and_to_get_requests_are_unaffected",
     "test_the_rejection_log_carries_the_exception_class_but_never_its_text",
     "test_unequal_array_lengths_are_a_422_not_a_500"

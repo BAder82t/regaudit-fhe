@@ -313,7 +313,7 @@ def test_budget_is_released_after_disconnect_cancellation_and_timeout(
 
 
 # ---------------------------------------------------------------------------
-# (c) authenticate before reading the body (opt in)
+# (c) authenticate before reading the body (on by default since 0.3.0)
 # ---------------------------------------------------------------------------
 
 KEYS = {"k-run": frozenset({"audit:run"}), "k-read": frozenset({"audit:read"})}
@@ -321,13 +321,84 @@ BEARER = [(b"authorization", b"Bearer k-run")]
 MALFORMED = b'{"y_true": [1,'
 
 
-def test_default_order_is_unchanged_body_is_parsed_before_authentication() -> None:
+def test_by_default_the_caller_is_authenticated_before_the_body_is_read() -> None:
+    pulled = 0
+
+    async def counting() -> dict[str, Any]:
+        nonlocal pulled
+        pulled += 1
+        return {"type": "http.request", "body": MALFORMED, "more_body": False}
+
     async def go() -> None:
+        assert _cfg().auth_before_body is True  # the dataclass default (_cfg does not set it)
         app = build_app(config=_cfg(dev_mode=False, api_keys=KEYS))
-        assert (await _call(app, AUDIT, _whole(MALFORMED)))[0] == 422
+        assert (await _call(app, AUDIT, counting))[0] == 401
+        assert pulled == 0  # the body was never touched
+        wrong_scope = [(b"authorization", b"Bearer k-read")]
+        assert (await _call(app, AUDIT, _whole(MALFORMED), wrong_scope))[0] == 403
         assert (await _call(app, AUDIT, _whole(GOOD_BODY)))[0] == 401
+        # Positive control: an authorised caller is served as before, a malformed body is still 422.
+        assert (await _call(app, AUDIT, _whole(GOOD_BODY), BEARER))[0] == 200
+        assert (await _call(app, AUDIT, _whole(MALFORMED), BEARER))[0] == 422
 
     asyncio.run(go())
+
+
+def test_auth_before_body_off_keeps_the_parse_first_order() -> None:
+    async def go() -> None:
+        app = build_app(config=_cfg(dev_mode=False, api_keys=KEYS, auth_before_body=False))
+        assert (await _call(app, AUDIT, _whole(MALFORMED)))[0] == 422
+        assert (await _call(app, AUDIT, _whole(GOOD_BODY)))[0] == 401
+        assert (await _call(app, AUDIT, _whole(GOOD_BODY), BEARER))[0] == 200
+
+    asyncio.run(go())
+
+
+def test_by_default_a_stalled_unauthenticated_body_is_refused_at_once(
+    budgets: list[IngressBudget],
+) -> None:
+    async def go() -> None:
+        app = build_app(config=_cfg(dev_mode=False, api_keys=KEYS))
+        status, _, elapsed = await asyncio.wait_for(
+            _call(app, AUDIT, _stalled(b"x" * 30000)), timeout=20
+        )
+        assert status == 401 and elapsed < 5  # not 408 after the 10 s idle timeout
+        assert budgets[-1].held == 0
+
+    asyncio.run(go())
+
+
+def test_by_default_an_unauthenticated_caller_gets_401_while_the_body_budget_is_used_up(
+    budgets: list[IngressBudget],
+) -> None:
+    async def go() -> None:
+        app = build_app(config=_cfg(dev_mode=False, api_keys=KEYS, max_inflight_body_bytes=1 << 20))
+        holder = asyncio.ensure_future(_call(app, AUDIT, _stalled(b"x" * (1 << 20)), BEARER))
+        await asyncio.sleep(0.2)
+        assert budgets[-1].held == 1 << 20
+        # Control: an authorised caller is refused because the budget is used up.
+        assert (await _call(app, AUDIT, _whole(GOOD_BODY), BEARER))[0] == 503
+        assert (await _call(app, AUDIT, _whole(GOOD_BODY)))[0] == 401
+        holder.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await holder
+
+    asyncio.run(go())
+
+
+def test_the_auth_before_body_setting_is_on_by_default_and_read_strictly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("REGAUDIT_FHE_AUTH_BEFORE_BODY", raising=False)
+    assert load_config_from_env().auth_before_body is True
+    for raw, expected in (("", True), ("1", True), ("0", False)):
+        monkeypatch.setenv("REGAUDIT_FHE_AUTH_BEFORE_BODY", raw)
+        assert load_config_from_env().auth_before_body is expected
+    # A typo must not switch the check off: anything but 0 or 1 is refused at startup.
+    for bad in ("true", "false", "yes", "no", "on", "off", "True", " 1", "1 ", "01", "2", "-1"):
+        monkeypatch.setenv("REGAUDIT_FHE_AUTH_BEFORE_BODY", bad)
+        with pytest.raises(PolicyError, match="REGAUDIT_FHE_AUTH_BEFORE_BODY"):
+            load_config_from_env()
 
 
 def test_auth_before_body_refuses_without_reading_or_parsing(
