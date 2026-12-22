@@ -41,6 +41,7 @@ from . import (
     audit_provenance,
     claim_labels,
 )
+from ._key_file import PassphraseError, encrypted_pkcs8_pem, passphrase_from_text
 from ._keys import load_ed25519_public_key, spki_fingerprint
 from ._limits import active_limits, check_primitive_cost
 from ._store_write import (
@@ -50,10 +51,17 @@ from ._store_write import (
     sync_store,
     write_store_atomic,
 )
-from ._trust_lifecycle import LOCAL_NOTICE, LifecycleRefused, MigrationRefused, status_rows
+from ._trust_lifecycle import (
+    LOCAL_NOTICE,
+    SCOPE_NOTICE,
+    LifecycleRefused,
+    MigrationRefused,
+    status_rows,
+)
 from ._trust_lifecycle import migrate as migrate_store_file
 from ._trust_lifecycle import retire as retire_key
 from ._trust_lifecycle import revoke as revoke_key
+from ._trust_lifecycle import scope as scope_key
 from ._verification_response import response_v2
 from .canonical import MAX_INPUT_BYTES, CanonicalError, loads_strict
 from .replay import (
@@ -253,8 +261,48 @@ def _cmd_audit(args: argparse.Namespace) -> int:
     return 0
 
 
+ENCRYPTED_PEM = b"-----BEGIN ENCRYPTED PRIVATE KEY-----"
+# The header of an encrypted key in OpenSSL's traditional (pre-PKCS#8) format. Such a key is never Ed25519.
+TRADITIONAL_ENCRYPTED_PEM = b"Proc-Type: 4,ENCRYPTED"
+MAX_PASSPHRASE_FILE_BYTES = 4096
+
+
+def _read_passphrase(
+    file: str | None, env: str | None, file_flag: str, env_flag: str
+) -> bytes | None:
+    """The passphrase from a file (not readable by other accounts) or an environment variable, or None.
+
+    Never from the command line, where other local users can see it. Raises PassphraseError with a message that
+    names the option and never includes the passphrase.
+    """
+    if file is not None:
+        try:
+            raw = _read_private_file(file, MAX_PASSPHRASE_FILE_BYTES + 1)
+        except OSError as exc:
+            raise PassphraseError(f"cannot read {file_flag} {file!r}: {exc}") from exc
+        return passphrase_from_text(raw, f"{file_flag} {file!r}")
+    if env is not None:
+        value = os.environ.get(env)
+        if not value:
+            raise PassphraseError(
+                f"{env_flag}: the environment variable {env} is not set or is empty"
+            )
+        return passphrase_from_text(
+            value.encode("utf-8", "surrogateescape"), f"{env_flag}: the environment variable {env}"
+        )
+    return None
+
+
 def _signing_args(args: argparse.Namespace) -> Signer | int | None:
     """Return a Signer for ``--signing-key``, None for the legacy ephemeral path, or an exit code."""
+    passphrase_given = (
+        args.signing_key_passphrase_file is not None or args.signing_key_passphrase_env is not None
+    )
+    if passphrase_given and not args.signing_key:
+        sys.stderr.write(
+            "--signing-key-passphrase-file and --signing-key-passphrase-env need --signing-key\n"
+        )
+        return 2
     given = [
         name
         for name in ("signing_key", "key_id", "issuer", "deployment_id")
@@ -282,30 +330,93 @@ def _signing_args(args: argparse.Namespace) -> Signer | int | None:
         )
         return 2
     try:
-        _check_private_key_mode(args.signing_key)
-        pem = Path(args.signing_key).read_bytes()
+        pem = _read_private_file(args.signing_key)
     except OSError as exc:
         sys.stderr.write(f"cannot read signing key {args.signing_key!r}: {exc}\n")
         return 2
     try:
-        return Signer.from_pem(
-            issuer=args.issuer, key_id=args.key_id, private_pem=pem, password=None
+        passphrase = _read_passphrase(
+            args.signing_key_passphrase_file,
+            args.signing_key_passphrase_env,
+            "--signing-key-passphrase-file",
+            "--signing-key-passphrase-env",
         )
+    except PassphraseError as exc:
+        sys.stderr.write(f"{exc}\n")
+        return 2
+    encrypted = ENCRYPTED_PEM in pem or TRADITIONAL_ENCRYPTED_PEM in pem
+    if encrypted and passphrase is None:
+        sys.stderr.write(
+            f"{args.signing_key!r} is an encrypted key: pass --signing-key-passphrase-file FILE or "
+            "--signing-key-passphrase-env NAME\n"
+        )
+        return 2
+    if not encrypted and passphrase is not None:
+        sys.stderr.write(
+            f"{args.signing_key!r} is not encrypted, but a passphrase was given. Drop the passphrase option, or "
+            "create an encrypted key with 'regaudit-fhe keygen --passphrase-file FILE'.\n"
+        )
+        return 2
+    if not encrypted:
+        try:
+            return Signer.from_pem(
+                issuer=args.issuer, key_id=args.key_id, private_pem=pem, password=None
+            )
+        except (ValueError, TypeError) as exc:
+            sys.stderr.write(
+                f"cannot load {args.signing_key!r} as an unencrypted Ed25519 private key (PEM): "
+                f"{type(exc).__name__}\n"
+            )
+            return 2
+    try:
+        private_key = serialization.load_pem_private_key(pem, password=passphrase)
     except (ValueError, TypeError) as exc:
         sys.stderr.write(
-            f"cannot load {args.signing_key!r} as an unencrypted Ed25519 private key (PEM): "
+            f"cannot open {args.signing_key!r}: wrong passphrase, or the file is damaged: "
             f"{type(exc).__name__}\n"
         )
         return 2
+    if not isinstance(private_key, Ed25519PrivateKey):
+        sys.stderr.write(
+            f"{args.signing_key!r} opened with the passphrase, but it is not an Ed25519 private key; "
+            "reports are signed with Ed25519 only\n"
+        )
+        return 2
+    return Signer(
+        issuer=args.issuer,
+        key_id=args.key_id,
+        private_key=private_key,
+        public_key=private_key.public_key(),
+    )
 
 
-def _check_private_key_mode(path: str) -> None:
-    """Refuse a private key that other local users can read (like ssh does)."""
-    if os.name != "posix":
-        return
-    mode = stat.S_IMODE(Path(path).stat().st_mode)
-    if mode & 0o077:
-        raise OSError(f"permissions {mode:04o} are too open; run: chmod 600 {path}")
+def _read_private_file(path: str, limit: int | None = None) -> bytes:
+    """The bytes of a private file that other local users cannot read (like ssh does).
+
+    The file is opened once and the checks run on what was opened, so a file swapped in between a check and
+    the read is never used. A symlink is followed and its target is checked. A regular file or a pipe (as
+    from ``<(command)``) is read; a directory, device or socket is refused. The open does not wait for a
+    writer, so a named FIFO that nobody writes to reads as empty instead of blocking. At most ``limit``
+    bytes are read when one is given.
+    """
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+    try:
+        info = os.fstat(fd)
+        if not (stat.S_ISREG(info.st_mode) or stat.S_ISFIFO(info.st_mode)):
+            raise OSError(f"{path!r} is not a regular file or a pipe")
+        mode = stat.S_IMODE(info.st_mode)
+        if os.name == "posix" and mode & 0o077:
+            raise OSError(f"permissions {mode:04o} are too open; run: chmod 600 {path}")
+        if stat.S_ISFIFO(info.st_mode):
+            import fcntl  # POSIX only, like FIFOs
+
+            # Read a pipe in blocking mode so data still being written is waited for. With no writer the
+            # read returns end-of-file at once.
+            fcntl.fcntl(fd, fcntl.F_SETFL, fcntl.fcntl(fd, fcntl.F_GETFL) & ~os.O_NONBLOCK)
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            return handle.read() if limit is None else handle.read(limit)
+    finally:
+        os.close(fd)
 
 
 def _write_new_file(path: str, data: bytes, mode: int) -> None:
@@ -329,12 +440,22 @@ def _cmd_keygen(args: argparse.Namespace) -> int:
     if os.path.abspath(args.private_key) == os.path.abspath(args.public_key):
         sys.stderr.write("--private-key and --public-key must be different files\n")
         return 2
+    try:
+        passphrase = _read_passphrase(
+            args.passphrase_file, args.passphrase_env, "--passphrase-file", "--passphrase-env"
+        )
+    except PassphraseError as exc:
+        sys.stderr.write(f"{exc}; nothing created\n")
+        return 2
     key = Ed25519PrivateKey.generate()
-    private_pem = key.private_bytes(
-        serialization.Encoding.PEM,
-        serialization.PrivateFormat.PKCS8,
-        serialization.NoEncryption(),
-    )
+    if passphrase is None:
+        private_pem = key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    else:
+        private_pem = encrypted_pkcs8_pem(key, passphrase)
     public_pem = key.public_key().public_bytes(
         serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
     )
@@ -355,25 +476,32 @@ def _cmd_keygen(args: argparse.Namespace) -> int:
         )
         return 2
     fingerprint = spki_fingerprint(public_pem.decode("ascii"))
-    print(
-        json.dumps(
-            {
-                "key_id": args.key_id,
-                "issuer": args.issuer,
-                "algorithm": "ed25519",
-                "fingerprint_sha256": fingerprint,
-                "private_key": args.private_key,
-                "public_key": args.public_key,
-            },
-            indent=2,
+    result: dict[str, Any] = {
+        "key_id": args.key_id,
+        "issuer": args.issuer,
+        "algorithm": "ed25519",
+        "fingerprint_sha256": fingerprint,
+        "private_key": args.private_key,
+        "public_key": args.public_key,
+    }
+    if passphrase is not None:
+        result["encrypted"] = True
+    print(json.dumps(result, indent=2))
+    if passphrase is None:
+        sys.stderr.write(
+            "The private key is an UNENCRYPTED file (mode 0600). Keep it out of version control and "
+            "backups you do not control; to encrypt a new key with a passphrase use --passphrase-file or "
+            "--passphrase-env; for production use a KMS/HSM-backed signer through the library. Give the verifier "
+            "the PUBLIC key and this fingerprint over a channel you trust, then have them run: regaudit-fhe trust add\n"
         )
-    )
-    sys.stderr.write(
-        "The private key is an UNENCRYPTED file (mode 0600). Keep it out of version control and "
-        "backups you do not control; for production use a KMS/HSM-backed signer through the "
-        "library. Give the verifier the PUBLIC key and this fingerprint over a channel you "
-        "trust, then have them run: regaudit-fhe trust add\n"
-    )
+    else:
+        sys.stderr.write(
+            "The private key is encrypted with your passphrase (PKCS#8, PBKDF2-HMAC-SHA256 at 600,000 iterations, "
+            "AES-256-CBC; mode 0600). Anyone with the file and the passphrase can sign as the issuer, so keep the "
+            "passphrase somewhere else; for production use a KMS/HSM-backed signer through the library. Give the "
+            "verifier the PUBLIC key and this fingerprint over a channel you trust, then have them run: "
+            "regaudit-fhe trust add\n"
+        )
     return 0
 
 
@@ -504,7 +632,8 @@ def _trust_add_locked(args: argparse.Namespace, pem: str, actual: str) -> int:
     if args.key_id in entries:
         sys.stderr.write(
             f"key_id {args.key_id!r} is already enrolled; rotate by enrolling the new key under a "
-            "new key_id (existing entries are never replaced)\n"
+            "new key_id (existing entries are never replaced). To change only which primitives an enrolled key is "
+            "trusted for, use 'regaudit-fhe trust scope'.\n"
         )
         return 2
     entries[args.key_id] = wanted
@@ -578,13 +707,17 @@ def _cmd_trust_list(args: argparse.Namespace) -> int:
 
 
 def _lifecycle(
-    action: Callable[[], dict[str, Any]], *, edits: bool = False, store: str = "the trust store"
+    action: Callable[[], dict[str, Any]],
+    *,
+    edits: bool = False,
+    store: str = "the trust store",
+    notice: str = LOCAL_NOTICE,
 ) -> int:
     """Run one lifecycle action. Exit 0 done | 2 refused | 3 store unusable."""
     try:
         print(json.dumps(action(), indent=2))
         if edits:
-            sys.stderr.write(LOCAL_NOTICE + "\n")
+            sys.stderr.write(notice + "\n")
     except LifecycleRefused as exc:
         sys.stderr.write(f"refused, nothing written: {exc}\n")
         return 2
@@ -625,6 +758,26 @@ def _cmd_trust_revoke(args: argparse.Namespace) -> int:
         ),
         edits=True,
         store=args.store,
+    )
+
+
+def _cmd_trust_scope(args: argparse.Namespace) -> int:
+    named = args.primitive or []
+    twice = sorted({p for p in named if named.count(p) > 1})
+    if twice:
+        sys.stderr.write(f"--primitive {', '.join(twice)} given more than once; nothing written\n")
+        return 2
+    return _lifecycle(
+        lambda: scope_key(
+            args.store,
+            args.key_id,
+            primitives=None if args.all_audit_primitives else named,
+            fingerprint=args.fingerprint,
+            now=datetime.now(timezone.utc),
+        ),
+        edits=True,
+        store=args.store,
+        notice=SCOPE_NOTICE,
     )
 
 
@@ -801,7 +954,8 @@ def _read_report(path: str) -> bytes:
 PRIMITIVE_HINT = (
     " The trust store entry for this key does not cover the report's primitive. An entry enrolled without "
     "--primitive covers the six audit primitives and not ai_run: enrol an ai_run issuer's key with "
-    "'regaudit-fhe trust add ... --primitive ai_run'. An enrolled entry is never changed in place, so use a new store."
+    "'regaudit-fhe trust add ... --primitive ai_run', or change the scope of a key already enrolled with "
+    "'regaudit-fhe trust scope --store STORE --key-id KEY --fingerprint FP --primitive ai_run'."
 )
 
 
@@ -863,6 +1017,17 @@ def _write_profile_notice(profile: str) -> None:
         )
 
 
+def _unread_replay_db(db: str, explicit: bool) -> str:
+    """The usage error for --replay-db with replay mode off (verify and evaluate)."""
+    how = "was set explicitly" if explicit else "is the default"
+    return (
+        f"--replay-db {db!r} was given but the replay mode is 'off' (it {how}), so replay "
+        "protection is disabled and the file would never be read or written. To enable it, pass "
+        "--replay-mode check (detect a replay without recording this report) or --replay-mode record "
+        "(also record it as seen). To run without replay protection, remove --replay-db.\n"
+    )
+
+
 def _cmd_verify(args: argparse.Namespace) -> int:
     """Exit 0 only if the report is accepted under the selected policy.
 
@@ -888,13 +1053,7 @@ def _cmd_verify(args: argparse.Namespace) -> int:
         args.replay_mode = "off"
     if args.replay_db and args.replay_mode == "off":
         # A replay file that nothing consults is a misconfiguration: the operator believes replays are caught.
-        how = "was set explicitly" if replay_mode_explicit else "is the default"
-        sys.stderr.write(
-            f"--replay-db {args.replay_db!r} was given but the replay mode is 'off' (it {how}), so replay "
-            "protection is disabled and the file would never be read or written. To enable it, pass "
-            "--replay-mode check (detect a replay without recording this report) or --replay-mode record "
-            "(also record it as seen). To run without replay protection, remove --replay-db.\n"
-        )
+        sys.stderr.write(_unread_replay_db(args.replay_db, replay_mode_explicit))
         return 2
     try:
         env = parse_envelope_strict(_read_report(args.input))
@@ -1021,28 +1180,58 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     return 0 if result.accepted else 1
 
 
-EVALUATE_NOTICE = (
+EVALUATE_MEANING = (
     "A passing decision means: a trusted issuer signed a statement that meets your rules. It does not mean the model "
     "was tested, the metric is true, or any regulation is satisfied.\n"
+)
+EVALUATE_NOTICE = EVALUATE_MEANING + (
     "note: evaluate verifies under the development profile, without replay checking, and the policy's max_age_days "
-    "is the only age limit. Where the evidence is relied on, also run 'regaudit-fhe verify' with the --profile and "
-    "--replay-mode you need.\n"
+    "is the only age limit. Where the evidence is relied on, use --profile, --max-age-seconds and --replay-mode.\n"
 )
 REFUSED_BEFORE_POLICY_HINT = (
     "not accepted: NOT_TRUSTED. Verification refused the report before the policy was applied. Run "
     "'regaudit-fhe verify' on the same report with the same --trusted-keys to see why.\n"
 )
+REPLAYED_HINT = (
+    "not accepted: NOT_TRUSTED. This report is already recorded in --replay-db (same key id and audit_run_id), so "
+    "presenting it again is a replay.\n"
+)
+REPLAY_NOTE = {
+    "check": "The report was checked against --replay-db and not recorded in it.",
+    "record": "A report is recorded in --replay-db only when the decision accepts it.",
+}
+
+
+def _evaluate_notice(profile: str, replay_mode: str, max_age_seconds: float | None) -> str:
+    if profile == "development" and replay_mode == "off" and max_age_seconds is None:
+        return EVALUATE_NOTICE
+    age = "" if max_age_seconds is None else f", maximum age {max_age_seconds:g} seconds"
+    replay = f" {REPLAY_NOTE[replay_mode]}" if replay_mode in REPLAY_NOTE else ""
+    return EVALUATE_MEANING + (
+        f"note: evaluate verified under the {profile} profile, replay mode {replay_mode}{age}.{replay} The checks a "
+        "profile enforces are listed in docs/TRUST_SPEC.md.\n"
+    )
 
 
 def _cmd_evaluate(args: argparse.Namespace) -> int:
     """Verify an ai_run report, then apply a buyer's policy (``evaluate_evidence``).
 
     0 accepted | 1 well-formed report rejected (not trusted, wrong primitive or a policy check failed) | 2 invalid
-    input or command usage (malformed report or policy, unreadable file, invalid option) | 3 the trust store given is
-    unusable or verification is not possible. stdout carries the JSON decision for exit 0 and 1 only.
+    input or command usage (malformed report or policy, unreadable file, invalid option or combination of options) |
+    3 the trust store or replay store given is unusable, or verification is not possible. stdout carries the JSON
+    decision for exit 0 and 1 only. With --replay-mode record the report is recorded only when it is accepted.
     """
     from .evidence_policy import PolicyFormatError, evaluate_evidence, parse_policy
 
+    replay_mode_explicit = args.replay_mode is not None
+    replay_mode = args.replay_mode or "off"
+    if args.replay_db and replay_mode == "off":
+        sys.stderr.write(_unread_replay_db(args.replay_db, replay_mode_explicit))
+        return 2
+    if replay_mode != "off" and not args.replay_db:
+        sys.stderr.write("--replay-mode requires --replay-db\n")
+        return 2
+    strict = args.profile != "development"
     try:
         report = _read_report(args.input)
     except OSError as exc:
@@ -1064,21 +1253,40 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
         sys.stderr.write(f"--policy: {exc}\n")
         return 2
     try:
-        trust_store = TrustStore.from_json(args.trusted_keys.strip(), private_storage=False)
+        trust_store = TrustStore.from_json(args.trusted_keys.strip(), private_storage=strict)
     except TrustStoreError as exc:
         sys.stderr.write(f"--trusted-keys: {exc}\n")
         return 3
-    if trust_store.storage_problem is not None:
+    if trust_store.storage_problem is not None:  # only a development policy gets here
         sys.stderr.write(
             f"warning: another account could change which keys --trusted-keys trusts: {trust_store.storage_problem}\n"
         )
+    replay_cache: SqliteReplayCache | None = None
+    if replay_mode != "off":
+        try:
+            replay_cache = SqliteReplayCache(args.replay_db, private_storage=strict)
+        except ReplayStateError as exc:
+            sys.stderr.write(f"--replay-db: {exc}\n")
+            return 3
+    try:
+        verification_policy = VerificationPolicy(
+            profile=args.profile,
+            trust_store=trust_store,
+            verifier_id=args.verifier_id,
+            max_age=timedelta(seconds=args.max_age_seconds) if args.max_age_seconds else None,
+            replay_cache=replay_cache,
+            replay_mode=replay_mode,
+        )
+    except PolicyError as exc:
+        sys.stderr.write(f"invalid configuration: {exc}\n")
+        return 2
     _write_store_notices(trust_store)
     try:
         decision = evaluate_evidence(
             report,  # bytes: what is verified is what the policy reads
             trust_store,
             policy,
-            verification_policy=VerificationPolicy(verifier_id=args.verifier_id),
+            verification_policy=verification_policy,
         )
     except PolicyError as exc:
         sys.stderr.write(f"invalid configuration: {exc}\n")
@@ -1086,13 +1294,26 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
     except VerificationUnavailable as exc:
         sys.stderr.write(f"verification not possible: {exc}\n")
         return 3
+    checked = decision.verification.result if decision.verification is not None else None
+    if checked is not None and "REPLAY_STATE_UNAVAILABLE" in checked.blocking_reasons:
+        # The replay store failed while verifying: no verdict on the report (3, not 1), as in verify.
+        sys.stderr.write("verification not possible: the replay store was unavailable\n")
+        return 3
     payload = decision.to_dict()
     payload["report_sha256"] = hashlib.sha256(report).hexdigest()
     payload["policy_sha256"] = hashlib.sha256(policy_bytes).hexdigest()
     print(json.dumps(payload, indent=2))
+    if checked is not None and "REPLAY_STATE_UNAVAILABLE" in checked.reasons:
+        sys.stderr.write(
+            "warning: the replay store could not be used, so this report was not checked against --replay-db or "
+            "recorded in it. Under the development profile that is a note, as in verify; any other profile answers 3.\n"
+        )
     if "NOT_TRUSTED" in decision.reasons:
-        sys.stderr.write(REFUSED_BEFORE_POLICY_HINT)
-    sys.stderr.write(EVALUATE_NOTICE)
+        replayed = (
+            decision.verification is not None and "REPLAY_DETECTED" in decision.verification.reasons
+        )
+        sys.stderr.write(REPLAYED_HINT if replayed else REFUSED_BEFORE_POLICY_HINT)
+    sys.stderr.write(_evaluate_notice(args.profile, replay_mode, args.max_age_seconds))
     return 0 if decision.accepted else 1
 
 
@@ -1131,6 +1352,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="Verifier identifier the report is meant for (repeatable); a verifier running with "
         "a different --verifier-id refuses it.",
     )
+    audit_passphrase = audit.add_mutually_exclusive_group()
+    audit_passphrase.add_argument(
+        "--signing-key-passphrase-file",
+        help="File holding the passphrase of an encrypted --signing-key (the whole file, one final line ending "
+        "removed; no access for group or others). Never pass a "
+        "passphrase on the command line.",
+    )
+    audit_passphrase.add_argument(
+        "--signing-key-passphrase-env",
+        metavar="NAME",
+        help="Name of the environment variable holding the passphrase of an encrypted --signing-key.",
+    )
     audit.set_defaults(func=_cmd_audit)
 
     keygen = sub.add_parser(
@@ -1141,6 +1374,18 @@ def build_parser() -> argparse.ArgumentParser:
     keygen.add_argument("--issuer", required=True)
     keygen.add_argument("--private-key", required=True, help="New file for the private key (0600).")
     keygen.add_argument("--public-key", required=True, help="New file for the public key (PEM).")
+    keygen_passphrase = keygen.add_mutually_exclusive_group()
+    keygen_passphrase.add_argument(
+        "--passphrase-file",
+        help="Encrypt the private key with the passphrase in this file (the whole file, one final line ending "
+        "removed; no access for group or others): PKCS#8, "
+        "PBKDF2-HMAC-SHA256 at 600,000 iterations, AES-256-CBC. Without a passphrase option the key is unencrypted.",
+    )
+    keygen_passphrase.add_argument(
+        "--passphrase-env",
+        metavar="NAME",
+        help="Encrypt the private key with the passphrase in this environment variable.",
+    )
     keygen.set_defaults(func=_cmd_keygen)
 
     trust = sub.add_parser("trust", help="Manage a verifier's trust store.")
@@ -1208,6 +1453,35 @@ def build_parser() -> argparse.ArgumentParser:
     t_revoke.add_argument("--key-id", required=True)
     t_revoke.add_argument("--compromised-from", help="RFC 3339 earliest possible exposure time.")
     t_revoke.set_defaults(func=_cmd_trust_revoke)
+    t_scope = trust_sub.add_parser(
+        "scope",
+        description="LOCAL VERIFIER POLICY CHANGE: edits only this verifier's trust-store file. Sets which "
+        "primitives an active enrolled key is trusted for. Not evidence that the issuer agreed to that scope; not "
+        "distributed; reversible by anyone who can write the file.",
+        help="LOCAL VERIFIER POLICY CHANGE: set which primitives an enrolled active key is trusted for. Requires "
+        "the key's fingerprint.",
+    )
+    t_scope.add_argument("--store", required=True)
+    t_scope.add_argument("--key-id", required=True)
+    t_scope.add_argument(
+        "--fingerprint",
+        required=True,
+        help="The enrolled key's SHA-256 fingerprint, as for trust add. Nothing is written if it does not match.",
+    )
+    new_scope = t_scope.add_mutually_exclusive_group(required=True)
+    new_scope.add_argument(
+        "--primitive",
+        action="append",
+        choices=_PRIMITIVE_NAMES,
+        help="Trust the key only for the named primitive (repeatable). Replaces the entry's current list.",
+    )
+    new_scope.add_argument(
+        "--all-audit-primitives",
+        action="store_true",
+        help="Remove the list: the key covers the six audit primitives and not ai_run, like an entry enrolled "
+        "without --primitive.",
+    )
+    t_scope.set_defaults(func=_cmd_trust_scope)
     t_migrate = trust_sub.add_parser(
         "migrate",
         help="Write a new entries store from a bare or legacy one, for development and the lenient paths: its issuers "
@@ -1279,9 +1553,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Verify an ai_run report against a trust store, then apply your policy file (exit 0 only if accepted).",
         description="Verify an ai_run report against your trust store, then apply your policy file. A passing "
         "decision means a trusted issuer signed a statement that meets your rules, not that the statement is true. "
-        "Verification uses the development profile, without replay checking.",
+        "Verification uses the development profile without replay checking unless --profile and --replay-mode say "
+        "otherwise. With --replay-mode record a report is recorded only when it is accepted.",
         epilog="Exit codes: 0 accepted; 1 rejected (not trusted, wrong primitive or a policy check failed); "
-        "2 invalid input or usage; 3 the trust store is unusable or verification is not possible.",
+        "2 invalid input or usage; 3 the trust store or replay store is unusable or verification is not possible.",
     )
     evaluate_p.add_argument("--input", "-i", required=True, help="ai_run report JSON.")
     evaluate_p.add_argument(
@@ -1298,7 +1573,31 @@ def build_parser() -> argparse.ArgumentParser:
     evaluate_p.add_argument(
         "--verifier-id",
         help="This verifier's audience identifier. With it, a report whose audience does not include it is "
-        "refused. Without it the audience is not checked, as in verify under the development profile.",
+        "refused. Without it the audience is not checked under the development profile, as in verify.",
+    )
+    evaluate_p.add_argument(
+        "--profile",
+        choices=PROFILES,
+        default="development",
+        help="Verification profile, as in verify (default: development, which is not a high-assurance profile). "
+        "confidential and high-assurance need --max-age-seconds and the replay options; high-assurance also needs "
+        "--verifier-id.",
+    )
+    evaluate_p.add_argument(
+        "--max-age-seconds",
+        type=_positive_seconds,
+        help="Refuse reports older than this many seconds, at verification (before the policy's max_age_days).",
+    )
+    evaluate_p.add_argument(
+        "--replay-db", help="sqlite file for the local persistent replay cache."
+    )
+    evaluate_p.add_argument(
+        "--replay-mode",
+        choices=("off", "check", "record"),
+        default=None,
+        help="Local replay detection (default: off). 'check' refuses a report already recorded in --replay-db. "
+        "'record' also records the report, only when the decision accepts it, so a report your policy rejects is "
+        "not used up. Local only; not a global single-use guarantee. --replay-db with mode off is a usage error.",
     )
     evaluate_p.set_defaults(func=_cmd_evaluate)
     add_revocation_parsers(sub)

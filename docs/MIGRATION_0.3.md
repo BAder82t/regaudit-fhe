@@ -58,7 +58,7 @@ the way back** to an older verifier.
 
 ### Permissions on the trust store
 
-Under `confidential`, `high-assurance`, and `secure-v1` a trust store file that another account owns or can write is refused, directly or through a directory above it. A symlink or a file with a second name is also refused. `verify` will exit with 3 and `serve` will not start. A file that is owned by root is fine as well as `0600`, `0640`, and `0644`. `0660` is refused. Nothing changes the mode for you. `trust add`, `trust retire`, and `trust revoke` keep the mode of a store file. A file that another account could have changed is refused. See [DEPLOYMENT.md](DEPLOYMENT.md#where-the-trust-store-can-live).
+Under `confidential`, `high-assurance`, and `secure-v1` a trust store file that another account owns or can write is refused, directly or through a directory above it. A symlink or a file with a second name is also refused. `verify` will exit with 3 and `serve` will not start. A file that is owned by root is fine as well as `0600`, `0640`, and `0644`. `0660` is refused. Nothing changes the mode for you. `trust add`, `trust retire`, `trust revoke`, and `trust scope` keep the mode of a store file. A file that another account could have changed is refused. See [DEPLOYMENT.md](DEPLOYMENT.md#where-the-trust-store-can-live).
 
 ### Names that are refused
 

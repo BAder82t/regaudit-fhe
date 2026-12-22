@@ -1,4 +1,4 @@
-"""Local trust-store lifecycle edits: ``trust status`` / ``retire`` / ``revoke``.
+"""Local trust-store lifecycle edits: ``trust status`` / ``retire`` / ``revoke`` / ``scope``.
 
 Everything here works inside the EXISTING ``entries`` trust-store format
 (``status``, ``retired_at``, ``compromised_from``, ``as_of``). It adds no schema
@@ -20,7 +20,7 @@ import hashlib
 import os
 import stat
 import tempfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -43,12 +43,14 @@ from .trust import (
 
 __all__ = [
     "LOCAL_NOTICE",
+    "SCOPE_NOTICE",
     "LifecycleRefused",
     "MigrationRefused",
     "migrate",
     "migrate_store",
     "retire",
     "revoke",
+    "scope",
     "status_rows",
 ]
 
@@ -63,6 +65,12 @@ LOCAL_NOTICE = (
     "evidence that the issuer authorised a revocation, it is not distributed to anyone, and anyone "
     "who can write the file can undo it."
 )
+SCOPE_NOTICE = (
+    "LOCAL VERIFIER POLICY CHANGE: this edits only this verifier's own trust-store file. It changes which primitives "
+    "this verifier trusts the key for. It is NOT evidence that the issuer agreed to that scope, it is not distributed "
+    "to anyone, and anyone who can write the file can undo it."
+)
+STATUS_FIELDS = ("status", "retired_at", "compromised_from")
 ROLLBACK_NOTICE = (
     "no independently preserved high-water mark: a rollback of this file (and its .prev backup) to an "
     "earlier state cannot be detected by this tool or by verification"
@@ -234,10 +242,16 @@ def _mutate(
     key_id: str,
     now: datetime,
     change: Callable[[dict[str, Any], datetime], None],
+    *,
+    fields: tuple[str, ...] = STATUS_FIELDS,
+    touch_as_of: bool = True,
+    notice: str = LOCAL_NOTICE,
 ) -> dict[str, Any]:
     # The same advisory lock as ``trust add``, so a retire/revoke and an add do not lose each other's change.
     with store_lock(path):
-        return _mutate_locked(path, key_id, now, change)
+        return _mutate_locked(
+            path, key_id, now, change, fields=fields, touch_as_of=touch_as_of, notice=notice
+        )
 
 
 def _mutate_locked(
@@ -245,6 +259,10 @@ def _mutate_locked(
     key_id: str,
     now: datetime,
     change: Callable[[dict[str, Any], datetime], None],
+    *,
+    fields: tuple[str, ...] = STATUS_FIELDS,
+    touch_as_of: bool = True,
+    notice: str = LOCAL_NOTICE,
 ) -> dict[str, Any]:
     if now.tzinfo is None:
         raise LifecycleRefused("the clock must be timezone-aware")
@@ -259,7 +277,7 @@ def _mutate_locked(
     entry = entries.get(key_id)
     if entry is None:
         raise LifecycleRefused(f"key_id {key_id!r} is not in the trust store")
-    before = {k: entry.get(k) for k in ("status", "retired_at", "compromised_from")}
+    before = {k: entry.get(k) for k in fields}
     old_as_of = payload.get("as_of")
     if isinstance(old_as_of, str) and parse_rfc3339(old_as_of) > now + FUTURE_SKEW:
         raise LifecycleRefused(
@@ -267,7 +285,10 @@ def _mutate_locked(
             "rollback or a store from elsewhere; refusing to move as_of backwards"
         )
     change(entry, now)
-    payload["as_of"] = _utc(now) if old_as_of is None else _utc(max(now, parse_rfc3339(old_as_of)))
+    if touch_as_of:
+        payload["as_of"] = (
+            _utc(now) if old_as_of is None else _utc(max(now, parse_rfc3339(old_as_of)))
+        )
     try:
         TrustStore.from_dict(payload)  # the validation verification will apply
     except TrustStoreError as exc:
@@ -277,8 +298,8 @@ def _mutate_locked(
     return {
         "key_id": key_id,
         "before": before,
-        "after": {k: entry.get(k) for k in ("status", "retired_at", "compromised_from")},
-        "as_of": payload["as_of"],
+        "after": {k: entry.get(k) for k in fields},
+        "as_of": payload.get("as_of"),
         "store": path,
         "backup": real + BACKUP_SUFFIX,
         "store_mode": f"{mode:04o}",
@@ -286,7 +307,7 @@ def _mutate_locked(
         "store_sha256": hashlib.sha256(data).hexdigest(),
         "scope": SCOPE,
         "issuer_authorized": False,
-        "notice": LOCAL_NOTICE,
+        "notice": notice,
         "rollback_detection": ROLLBACK_NOTICE,
     }
 
@@ -358,6 +379,51 @@ def revoke(
             entry["compromised_from"] = _utc(boundary)
 
     return _mutate(path, key_id, now, change)
+
+
+def scope(
+    path: str,
+    key_id: str,
+    *,
+    primitives: Sequence[str] | None,
+    fingerprint: str,
+    now: datetime,
+) -> dict[str, Any]:
+    """Set which primitives an active key is trusted for. ``None`` removes the list: every audit primitive, not ai_run.
+
+    Only the entry's ``primitives`` member changes. Widening a scope trusts the key for more than before, so the
+    operator restates the key's fingerprint, as for enrolment. The store's ``as_of`` is not moved: a scope change says
+    nothing about how current the key statuses are.
+    """
+    wanted = None if primitives is None else sorted(primitives)
+    if wanted is not None and (not wanted or len(set(wanted)) != len(wanted)):
+        raise LifecycleRefused("name each primitive once, and at least one")
+    expected = fingerprint.strip().lower()
+
+    def change(entry: dict[str, Any], _now: datetime) -> None:
+        actual = spki_fingerprint(entry["public_key_pem"])
+        if actual != expected:
+            raise LifecycleRefused(
+                f"fingerprint mismatch: the key enrolled as {key_id!r} has SHA-256 fingerprint {actual}, not "
+                f"{expected}. Compare it against the value the issuer gave you over a trusted channel"
+            )
+        if entry.get("status") != "active":
+            raise LifecycleRefused(
+                f"key_id {key_id!r} is {entry.get('status')!r}; only an active key's scope can be changed"
+            )
+        current = entry.get("primitives")
+        if (current is None and wanted is None) or (
+            current is not None and wanted is not None and sorted(current) == wanted
+        ):
+            raise LifecycleRefused(f"key_id {key_id!r} already has this scope")
+        if wanted is None:
+            entry.pop("primitives", None)
+        else:
+            entry["primitives"] = wanted
+
+    return _mutate(
+        path, key_id, now, change, fields=("primitives",), touch_as_of=False, notice=SCOPE_NOTICE
+    )
 
 
 # ----------------------------------------------------------------------------- migration from the legacy forms

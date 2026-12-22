@@ -8,7 +8,7 @@ covers every audit primitive and not ``ai_run``, as before.
 0  accepted: a trusted issuer signed a statement that meets every rule of the policy
 1  well-formed report rejected (not trusted, wrong primitive, or a rule or check of the policy failed)
 2  invalid input or command usage (malformed report or policy, unreadable file, bad option)
-3  the trust store that was given is unusable
+3  the trust store or replay store that was given is unusable, or verification is not possible
 
 stdout carries the JSON decision only for exit 0 and 1. Synthetic keys only.
 """
@@ -392,11 +392,178 @@ def test_evaluate_answers_3_when_verification_is_not_possible(capsys, buyer, mon
     assert "verification not possible: replay store gone" in err
 
 
-@pytest.mark.parametrize("option", ["--replay-db", "--replay-mode", "--profile"])
-def test_evaluate_has_no_replay_or_profile_option(capsys, buyer, option):
+# ----------------------------------------------------------------------------- evaluate: profile and replay
+# These options replace the rule that evaluate verified under the development profile only, without replay checking.
+# With --replay-mode record a report is recorded only when the decision accepts it.
+
+REPLAYED = "already recorded in --replay-db"
+
+
+def _strict(db, *extra: str) -> tuple[str, ...]:
+    return (
+        "--profile",
+        "confidential",
+        "--max-age-seconds",
+        "3600",
+        "--replay-db",
+        str(db),
+        *extra,
+    )
+
+
+def _broken_record(monkeypatch) -> None:
+    from regaudit_fhe.replay import ReplayStateError, SqliteReplayCache
+
+    def broken(self, *_a, **_k):
+        raise ReplayStateError("cannot write the replay file")
+
+    monkeypatch.setattr(SqliteReplayCache, "record", broken)
+
+
+def test_evaluate_with_replay_recording_accepts_a_report_once(capsys, buyer):
+    record = _strict(buyer.dir / "replay.db", "--replay-mode", "record")
+    code, out, err = _evaluate(capsys, buyer, buyer.report, buyer.policy, *record)
+    assert code == 0, err
+    assert json.loads(out)["accepted"] is True
+    assert "verified under the confidential profile, replay mode record" in err
+    assert "evaluate verifies under the development profile" not in err
+    code, out, err = _evaluate(capsys, buyer, buyer.report, buyer.policy, *record)
+    assert code == 1
+    assert json.loads(out)["reasons"] == ["NOT_TRUSTED"]
+    assert REPLAYED in err
+
+
+def test_evaluate_records_a_report_only_when_the_policy_accepts_it(capsys, buyer):
+    record = _strict(buyer.dir / "replay.db", "--replay-mode", "record")
+    stricter = buyer.write(
+        "stricter.json",
+        json.dumps(_policy(require=[{**_policy()["require"][0], "threshold": 0.95}])),
+    )
+    code, out, _ = _evaluate(capsys, buyer, buyer.report, stricter, *record)
+    assert code == 1 and json.loads(out)["reasons"] == ["RULE_0_THRESHOLD_NOT_MET"]
+    code, out, err = _evaluate(capsys, buyer, buyer.report, buyer.policy, *record)
+    assert code == 0, err  # the rejection above did not use the report up
+    code, out, err = _evaluate(capsys, buyer, buyer.report, stricter, *record)
+    assert code == 1 and json.loads(out)["reasons"] == ["NOT_TRUSTED"] and REPLAYED in err
+
+
+def test_evaluate_with_replay_check_does_not_use_the_report_up(capsys, buyer):
+    db = buyer.dir / "replay.db"
+    check = _strict(db, "--replay-mode", "check")
+    for _ in range(2):
+        code, _, err = _evaluate(capsys, buyer, buyer.report, buyer.policy, *check)
+        assert code == 0, err
+    code, _, err = run(
+        capsys, "verify", "-i", buyer.report, "--trusted-keys", buyer.store, *_strict(db, "--replay-mode", "record")
+    )  # fmt: skip
+    assert code == 0, err
+    code, out, err = _evaluate(capsys, buyer, buyer.report, buyer.policy, *check)
+    assert code == 1 and json.loads(out)["reasons"] == ["NOT_TRUSTED"] and REPLAYED in err
+
+
+def test_evaluate_under_development_can_record_replays(capsys, buyer):
+    record = ("--replay-db", str(buyer.dir / "replay.db"), "--replay-mode", "record")
+    code, _, err = _evaluate(capsys, buyer, buyer.report, buyer.policy, *record)
+    assert code == 0, err
+    assert "verified under the development profile, replay mode record" in err
+    code, out, err = _evaluate(capsys, buyer, buyer.report, buyer.policy, *record)
+    assert code == 1 and json.loads(out)["reasons"] == ["NOT_TRUSTED"] and REPLAYED in err
+
+
+@pytest.mark.parametrize("mode", [None, "off"])
+def test_evaluate_refuses_a_replay_db_that_nothing_would_read(capsys, buyer, mode):
+    db = buyer.dir / "replay.db"
+    extra = ("--replay-db", str(db), *(("--replay-mode", mode) if mode else ()))
+    code, out, err = _evaluate(capsys, buyer, buyer.report, buyer.policy, *extra)
+    assert code == 2 and out == ""
+    assert "replay protection is disabled" in err
+    assert not db.exists()
+
+
+@pytest.mark.parametrize("mode", ["check", "record"])
+def test_evaluate_refuses_a_replay_mode_without_a_replay_db(capsys, buyer, mode):
+    code, out, err = _evaluate(capsys, buyer, buyer.report, buyer.policy, "--replay-mode", mode)
+    assert code == 2 and out == ""
+    assert "--replay-mode requires --replay-db" in err
+
+
+def test_evaluate_refuses_a_strict_profile_without_its_required_options(capsys, buyer):
+    db = str(buyer.dir / "replay.db")
+    replay = ("--replay-db", db, "--replay-mode", "record")
+    code, out, err = _evaluate(
+        capsys, buyer, buyer.report, buyer.policy, "--profile", "confidential", *replay
+    )
+    assert code == 2 and out == "" and "max_age" in err
+    code, out, err = _evaluate(
+        capsys, buyer, buyer.report, buyer.policy, "--profile", "confidential", "--max-age-seconds", "3600"
+    )  # fmt: skip
+    assert code == 2 and out == "" and "replay checking" in err
+    code, out, err = _evaluate(
+        capsys, buyer, buyer.report, buyer.policy, "--profile", "high-assurance", "--max-age-seconds", "3600", *replay
+    )  # fmt: skip
+    assert code == 2 and out == "" and "verifier_id" in err
+
+
+@pytest.mark.parametrize(
+    "option",
+    [
+        ("--profile", "x"),
+        ("--replay-mode", "x"),
+        *(("--max-age-seconds", v) for v in ("0", "-5", "nan", "abc")),
+    ],
+)
+def test_evaluate_refuses_an_unusable_option_value(capsys, buyer, option):
     with pytest.raises(SystemExit) as exc:
-        _evaluate(capsys, buyer, buyer.report, buyer.policy, option, "x")
+        _evaluate(capsys, buyer, buyer.report, buyer.policy, *option)
     assert exc.value.code == 2
+
+
+def test_evaluate_applies_max_age_seconds(capsys, buyer):
+    old = buyer.write(
+        "old.json", _ai_run(buyer.signer, issued=datetime.now(timezone.utc) - timedelta(hours=2))
+    )
+    code, out, err = _evaluate(capsys, buyer, old, buyer.policy, "--max-age-seconds", "3600")
+    assert code == 1 and json.loads(out)["reasons"] == ["NOT_TRUSTED"]
+    assert "maximum age 3600 seconds" in err and "is the only age limit" not in err
+    code, _, err = _evaluate(capsys, buyer, old, buyer.policy)
+    assert code == 0, err  # the policy's max_age_days alone allows it
+
+
+def test_evaluate_answers_3_for_an_unusable_replay_db(capsys, buyer):
+    code, out, err = _evaluate(
+        capsys, buyer, buyer.report, buyer.policy, *_strict(buyer.dir, "--replay-mode", "record")
+    )
+    assert code == 3 and out == ""
+    assert "--replay-db" in err
+
+
+def test_evaluate_answers_3_when_the_replay_store_fails_while_recording(capsys, buyer, monkeypatch):
+    _broken_record(monkeypatch)
+    record = _strict(buyer.dir / "replay.db", "--replay-mode", "record")
+    code, out, err = _evaluate(capsys, buyer, buyer.report, buyer.policy, *record)
+    assert code == 3 and out == ""
+    assert "verification not possible: the replay store was unavailable" in err
+
+
+def test_under_development_a_failing_replay_store_is_a_warning_as_in_verify(
+    capsys, buyer, monkeypatch
+):
+    _broken_record(monkeypatch)
+    record = ("--replay-db", str(buyer.dir / "replay.db"), "--replay-mode", "record")
+    code, out, err = _evaluate(capsys, buyer, buyer.report, buyer.policy, *record)
+    assert code == 0 and json.loads(out)["accepted"] is True
+    assert "warning: the replay store could not be used" in err
+    code, _, _ = run(capsys, "verify", "-i", buyer.report, "--trusted-keys", buyer.store, *record)
+    assert code == 0
+
+
+def test_outside_development_evaluate_refuses_a_store_another_account_could_change(capsys, buyer):
+    Path(buyer.store).chmod(0o666)
+    record = _strict(buyer.dir / "replay.db", "--replay-mode", "record")
+    code, out, err = _evaluate(capsys, buyer, buyer.report, buyer.policy, *record)
+    assert code == 3 and out == "" and "--trusted-keys" in err
+    code, _, err = _evaluate(capsys, buyer, buyer.report, buyer.policy)
+    assert code == 0 and "another account could change" in err  # development warns, as before
 
 
 @pytest.mark.parametrize(
