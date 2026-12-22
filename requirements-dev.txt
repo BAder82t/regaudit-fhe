@@ -23,7 +23,7 @@ certifi==2026.11.20
     #   httpx
 cffi==2.1.1
     # via cryptography
-click==8.3.3
+click==8.5.1
     # via uvicorn
 coverage[toml]==7.16.2
     # via pytest-cov
