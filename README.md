@@ -38,6 +38,8 @@ regaudit-fhe trust add --store trust_store.json --key-id acme-2026 --issuer acme
 regaudit-fhe verify -i report.json --trusted-keys trust_store.json
 ```
 
+If `trust add` says the folder is writable by group or others, run `chmod g-w .` in it first. From 0.3.0 the trust store is refused in a folder other accounts can change, and some Linux systems create folders that way.
+
 The reviewer should get the public key and fingerprint over a channel they trust, never from a report. The [command line guide](https://github.com/BAder82t/regaudit-fhe/blob/master/docs/CLI.md) has every option.
 
 ## What is in it
