@@ -111,6 +111,8 @@ def test_a_new_file_works_and_a_replay_is_still_detected(world, profile):
 
 @pytest.mark.parametrize("file_mode", [0o600, 0o640, 0o644, 0o400], ids=oct)
 def test_an_existing_file_nobody_else_can_write_is_accepted_and_keeps_its_mode(world, file_mode):
+    if file_mode == 0o400 and os.geteuid() == 0:
+        pytest.skip("root ignores file and directory modes")
     seeded(world / "replay.db", file_mode)
     out, verdict = verify_cli(world)
     if file_mode == 0o400:  # a record cannot be written: unavailable, for that reason alone
@@ -274,6 +276,8 @@ def test_a_file_of_another_account_is_refused(tmp_path, monkeypatch):
 
 def test_a_directory_of_another_account_is_refused(tmp_path, monkeypatch):
     real = os.geteuid()
+    if real == 0:
+        os.chown(tmp_path, 2, -1)  # root is a trusted owner, so the directory needs a third one
     monkeypatch.setattr(os, "geteuid", lambda: real + 1)
     with pytest.raises(ReplayStorageUnsafe, match="another account"):
         SqliteReplayCache(tmp_path / "replay.db", private_storage=True)

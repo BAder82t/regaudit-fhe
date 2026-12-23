@@ -303,6 +303,7 @@ def test_T05_migration_preserves_the_accept_or_refuse_outcome_for_the_right_issu
     env = report(version, kind)
     source = tmp_path / "old.json"
     source.write_text(json.dumps(STORES[form]))
+    source.chmod(0o600)
     lc.migrate(str(source), str(tmp_path / "new.json"), {KEY: ISSUER}, now=NOW)
     new = TrustStore.from_json(tmp_path / "new.json")
     if profile != "development":
@@ -347,6 +348,7 @@ def test_T07_migrated_store_works_with_the_lifecycle_commands(tmp_path):
     out, _ = migrated("legacy-active")
     path = tmp_path / "store.json"
     path.write_text(json.dumps(out))
+    path.chmod(0o600)
     lc.retire(str(path), KEY, at=BEFORE, now=NOW)
     assert TrustStore.from_json(path).entries[KEY].status == "retired"
 
@@ -356,6 +358,7 @@ def test_T08_lifecycle_commands_still_refuse_the_legacy_forms(tmp_path):
 
     path = tmp_path / "store.json"
     path.write_text(json.dumps(STORES["legacy-active"]))
+    path.chmod(0o600)
     before = path.read_bytes()
     with pytest.raises(rf.TrustStoreError):
         lc.retire(str(path), KEY, at=BEFORE, now=NOW)

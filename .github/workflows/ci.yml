@@ -240,6 +240,25 @@ jobs:
           REGAUDIT_REQUIRE_TENSEAL: "1"  # python 3.10 and 3.13 both have TenSEAL wheels (see the tests job)
         run: pytest tests/ -q --gate --gate-dir test-gate
 
+  umask:
+    # A user's umask is often 002, which makes new files group-writable. The jobs above run under 022, so they cannot see
+    # a test that relies on it. This one runs the whole suite under 002, without TenSEAL.
+    name: umask 002 (py3.12)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install --upgrade pip
+      - run: pip install -e ".[dev,server]"
+      - name: tests with the umask scope
+        run: |
+          umask 002
+          pytest tests/ -q --gate-scope umask --gate-dir test-gate-umask
+
   benchmark:
     name: benchmarks (smoke, py3.12)
     runs-on: ubuntu-latest

@@ -47,6 +47,7 @@ def migrate(
     tmp_path: Path, source: dict, *issuers: str, target: str = "new.json"
 ) -> subprocess.CompletedProcess[str]:
     (tmp_path / "old.json").write_text(json.dumps(source))
+    (tmp_path / "old.json").chmod(0o600)
     flags = [x for i in issuers for x in ("--issuer", i)]
     return cli("trust", "migrate", "--source", "old.json", "--target", target, *flags, cwd=tmp_path)
 
@@ -170,6 +171,7 @@ def test_an_issuer_is_never_inferred(tmp_path):
 
 def test_a_dry_run_writes_nothing(tmp_path):
     (tmp_path / "old.json").write_text(json.dumps({"keys": {KEY_ID: PEM}}))
+    (tmp_path / "old.json").chmod(0o600)
     out = cli(
         "trust", "migrate", "--source", "old.json", "--target", "new.json", "--issuer", f"{KEY_ID}={ISSUER}", "--dry-run",
         cwd=tmp_path,
