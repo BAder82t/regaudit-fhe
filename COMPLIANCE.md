@@ -34,42 +34,45 @@ does not attempt to.
 
 ## Mapping primitives to regulations
 
-In the table, "Encrypted" means the optional `regaudit_fhe.fhe` library
-functions. The command line, the HTTP server and the default path run on
-plaintext. The encrypted functions are experimental and have not been
-independently qualified. Those functions take plaintext inputs and decrypt in
-the same process.
+The calculations run on plaintext. That is the only path of the command line,
+the HTTP server and the default library functions. The **Encrypted version**
+column names the optional `regaudit_fhe.fhe` library function for a row, where
+one exists. Those functions are experimental, have not been independently
+qualified, take plaintext inputs and decrypt in the same process. "None" means
+that nothing in the row has an encrypted implementation. Signing, verification,
+hashing and input commitments are never done under encryption.
 
 The table below is the binding scope statement. Anything not listed is
 out of scope. Items in the **What the library does NOT prove** column
 must be addressed by other parts of the deployment (legal review,
 governance, validation studies, regulator submissions, etc.).
 
-| Regulation                              | Requirement area                              | What `regaudit-fhe` computes                                          | What it does NOT prove                                                 |
-| --------------------------------------- | --------------------------------------------- | --------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| **NYC Local Law 144**                   | Bias audit for HR-AI tools.                   | Encrypted demographic-parity, equal-opportunity, and predictive-parity disparity scalars between two protected groups. | Legal compliance with LL144. Independent-auditor designation. Public bias-audit posting requirements. Notice-to-candidate obligations. |
-| **EU AI Act, Article 10**               | Data and data-governance.                     | Encrypted top-K training-data-provenance histogram; input-commitment hashes binding the audit to a specific dataset. | Conformity assessment. Lawful basis for training-data processing. Demonstrated representativeness or relevance of the training set. |
-| **EU AI Act, Article 15**               | Accuracy, robustness, post-market monitoring. | Encrypted drift, calibration, fairness, and disagreement scalars; signed audit envelopes for evidentiary record-keeping. | Robustness testing. Accuracy benchmarks against the regulator's reference dataset. The Article 17 quality-management system. |
-| **EU AI Act, Article 17**               | Quality management system.                    | Schema- and signature-pinned audit-trail envelopes that a QMS can ingest. | The QMS process itself. Document-control. Change-management. Training records. |
-| **Colorado AI Act**                     | Algorithmic-decision impact assessment.       | The same encrypted disparity scalars as NYC LL144. | Impact assessment under §6-1-1701 et seq. Consumer disclosures. Risk-management programme. |
-| **CFPB algorithmic-discrimination guidance** | Adverse-action consistency.              | Encrypted disparity scalars at decision boundary.  | Reg B / ECOA compliance. Adverse-action notice content. Reasons-for-denial accuracy. |
-| **FDA SaMD Predetermined Change-Control Plan (PCCP)** | Post-market AI/ML monitoring. | Encrypted concordance (C-index), calibration, drift, and disagreement primitives at fixed CKKS parameters. | FDA acceptance of a specific PCCP submission. Clinical validation. Substantial-equivalence determinations. SaMD risk classification. |
-| **FDA AI-SaMD UQ guidance**             | Distribution-free uncertainty quantification. | Encrypted conformal-prediction-set bitmask. | Validation of the calibration set. Coverage-guarantee proofs in the regulatory submission. |
-| **EMA AI guidance**                     | Survival-AI performance attestation.          | Encrypted concordance audit primitive. | Marketing authorisation. Pharmacovigilance reporting. Real-world-evidence study design. |
-| **OCC Supervisory Letter SR 11-7**      | Model risk management.                        | Encrypted cross-model disagreement (champion-vs-challenger).         | Independent model validation. Effective challenge. Internal audit findings. The SR 11-7 attestation itself. |
-| **HIPAA**                               | PHI minimum necessary.                        | The HTTP server and the default path process inputs in plaintext. The encrypted functions take plaintext inputs and decrypt in the same process. This library alone does not keep PHI from the host that runs it. | A HIPAA Security Rule risk assessment. Business-associate agreements. Breach-notification programme. |
-| **GDPR, Article 22**                    | Algorithmic-decision review.                  | Encrypted attribution-bucket histograms feeding a human review process. | The right-to-explanation as interpreted in your jurisdiction. Lawful basis under Article 6. Data-protection impact assessment. |
-| **21 CFR Part 11**                      | Electronic records and signatures.               | Ed25519-signed audit envelopes with SHA-256 canonical receipts.                                                          | Validated electronic-signature programme under §11.10. Computer-system-validation lifecycle. |
-| **ISO/IEC 23053**                       | Trustworthy AI framework.                     | Calibrated UQ + concordance + drift primitives that relate to topics in ISO/IEC 23053. No mapping to its controls has been made. | ISO 23053 certification. Management-system audit. |
-| **UNECE WP.29**                         | UQ for autonomous-vehicle AI.                 | Encrypted conformal-prediction-set bitmask. | Type-approval of the AV system. Cybersecurity Management System (CSMS) audit under R155. |
-| **Basel III model risk**                | Distribution-shift evidence for credit models. | Encrypted drift primitive over input-feature histograms. | The Basel III internal-models approval. Capital-floor calculation. Backtesting framework. |
+| Regulation | Requirement area | What `regaudit-fhe` computes | Encrypted version | What it does NOT prove |
+| --- | --- | --- | --- | --- |
+| **NYC Local Law 144** | Bias audit for HR-AI tools. | Demographic-parity, equal-opportunity and predictive-parity disparity values between two protected groups. | Optional, experimental: `fairness_encrypted`. | Legal compliance with LL144. Independent-auditor designation. Public bias-audit posting requirements. Notice-to-candidate obligations. |
+| **EU AI Act, Article 10** | Data and data-governance. | Top-K training-data-provenance histogram; input-commitment hashes that record which inputs were used. | Optional, experimental: `topk_provenance_encrypted` (histogram only). | Conformity assessment. Lawful basis for training-data processing. Demonstrated representativeness or relevance of the training set. |
+| **EU AI Act, Article 15** | Accuracy, robustness, post-market monitoring. | Drift, calibration, fairness and disagreement values; signed reports for record-keeping. | Optional, experimental: `w1_encrypted`, `conformal_encrypted`, `fairness_encrypted`, `disagreement_encrypted`. | Robustness testing. Accuracy benchmarks against the regulator's reference dataset. The Article 17 quality-management system. |
+| **EU AI Act, Article 17** | Quality management system. | Schema- and signature-pinned report records that a QMS can ingest. | None. | The QMS process itself. Document-control. Change-management. Training records. |
+| **Colorado AI Act** | Algorithmic-decision impact assessment. | The same disparity values as NYC LL144. | Optional, experimental: `fairness_encrypted`. | Impact assessment under §6-1-1701 et seq. Consumer disclosures. Risk-management programme. |
+| **CFPB algorithmic-discrimination guidance** | Adverse-action consistency. | Disparity values at the decision boundary. | Optional, experimental: `fairness_encrypted`. | Reg B / ECOA compliance. Adverse-action notice content. Reasons-for-denial accuracy. |
+| **FDA SaMD Predetermined Change-Control Plan (PCCP)** | Post-market AI/ML monitoring. | Concordance (C-index), calibration, drift and disagreement values. | Optional, experimental: `c_index_encrypted` (TenSEAL only), `conformal_encrypted`, `w1_encrypted`, `disagreement_encrypted`. | FDA acceptance of a specific PCCP submission. Clinical validation. Substantial-equivalence determinations. SaMD risk classification. |
+| **FDA AI-SaMD UQ guidance** | Distribution-free uncertainty quantification. | Conformal-prediction-set bitmask. | Optional, experimental: `conformal_encrypted`. | Validation of the calibration set. Coverage-guarantee proofs in the regulatory submission. |
+| **EMA AI guidance** | Survival-AI performance attestation. | Concordance value. | Optional, experimental: `c_index_encrypted` (TenSEAL only). | Marketing authorisation. Pharmacovigilance reporting. Real-world-evidence study design. |
+| **OCC Supervisory Letter SR 11-7** | Model risk management. | Cross-model disagreement (champion-vs-challenger). | Optional, experimental: `disagreement_encrypted`. | Independent model validation. Effective challenge. Internal audit findings. The SR 11-7 attestation itself. |
+| **HIPAA** | PHI minimum necessary. | No PHI control. The HTTP server and the default path process inputs in plaintext. The encrypted functions take plaintext inputs and decrypt in the same process. This library alone does not keep PHI from the host that runs it. | Optional, experimental: the six functions, with the limits above. | A HIPAA Security Rule risk assessment. Business-associate agreements. Breach-notification programme. |
+| **GDPR, Article 22** | Algorithmic-decision review. | Attribution-bucket histograms feeding a manual review process. | Optional, experimental: `topk_provenance_encrypted`. | The right-to-explanation as interpreted in your jurisdiction. Lawful basis under Article 6. Data-protection impact assessment. |
+| **21 CFR Part 11** | Electronic records and signatures. | Ed25519-signed reports with SHA-256 canonical receipts. | None. | Validated electronic-signature programme under §11.10. Computer-system-validation lifecycle. |
+| **ISO/IEC 23053** | Trustworthy AI framework. | Calibration, concordance and drift values that relate to topics in ISO/IEC 23053. No mapping to its controls has been made. | Optional, experimental: `conformal_encrypted`, `c_index_encrypted` (TenSEAL only), `w1_encrypted`. | ISO 23053 certification. Management-system audit. |
+| **UNECE WP.29** | UQ for autonomous-vehicle AI. | Conformal-prediction-set bitmask. | Optional, experimental: `conformal_encrypted`. | Type-approval of the AV system. Cybersecurity Management System (CSMS) audit under R155. |
+| **Basel III model risk** | Distribution-shift evidence for credit models. | Drift value over input-feature histograms. | Optional, experimental: `w1_encrypted`. | The Basel III internal-models approval. Capital-floor calculation. Backtesting framework. |
 
 ---
 
 ## What "audit" means in this library
 
-Inside `regaudit-fhe`, **audit** is an engineering term: an encrypted
-numerical computation that produces signed evidence. It is **not**:
+Inside `regaudit-fhe`, **audit** is an engineering term: a numerical
+computation, run on plaintext by default, whose result can be signed. It is
+**not**:
 
 - A statutory audit under company-law definitions.
 - A regulatory inspection.

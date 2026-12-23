@@ -73,8 +73,8 @@ prove, regulation by regulation.
 
 ## Maturity and status
 
-> **Description:** *Depth-tracked regulatory audit primitives, with a
-> plaintext model and an optional CKKS backend.*
+> **Description:** *Signed, checkable evidence for AI audits. The calculations run
+> on plaintext by default; a CKKS backend is optional and experimental.*
 >
 > **Backends:** TenSEAL CKKS is the reference backend
 > (`regaudit_fhe.fhe`); it is experimental and has not been independently

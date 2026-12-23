@@ -7,29 +7,56 @@ Signed, checkable evidence for AI audits: run fairness, drift and other checks o
 [![Python](https://img.shields.io/pypi/pyversions/regaudit-fhe.svg)](https://pypi.org/project/regaudit-fhe/)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](https://github.com/BAder82t/regaudit-fhe/blob/master/LICENSE)
 
-**The problem.** When a company says its AI system was audited, the reviewer usually gets a PDF and has to take its word. regaudit-fhe turns the audit numbers into a signed report, so a regulator, auditor or customer can check who made the claim and whether it was changed afterwards, using a list of issuers they approved themselves.
+**The problem.** When a company says its AI system was audited, the reviewer usually gets a PDF and has to take its word.
+
+**Who it is for.** A company that has to show audit results about its AI system, and the regulator, auditor or customer who receives them.
+
+**What it does.** It runs six calculations on the numbers you give it (fairness, provenance, concordance, calibration, drift and disagreement), signs each result, and lets the reviewer check who signed it and whether it was changed afterwards, using a list of keys the reviewer approved.
+
+**The main limit.** A signature shows who signed a claim. It does not show that the claim is true, that anything ran encrypted, or that any law or regulation is met.
+
+## Try it
+
+Python 3.10 or newer. Both roles run in one folder here; in real use the private key stays with the company and the reviewer keeps the trust list.
+
+```bash
+pip install regaudit-fhe
+
+# The company, once: make a long-lived key. This prints the key's fingerprint.
+regaudit-fhe keygen --key-id acme-2026 --issuer acme --private-key acme.pem --public-key acme.pub
+
+# The company, per audit: run the calculation and sign the result
+echo '{"y_true":[1,0,1,1],"y_pred":[1,0,0,0],"group_a":[1,1,0,0],"group_b":[0,0,1,1]}' > input.json
+regaudit-fhe audit fairness -i input.json -o report.json \
+  --signing-key acme.pem --key-id acme-2026 --issuer acme --deployment-id prod-1
+
+# The reviewer, once: approve the key. Replace FINGERPRINT with the value keygen printed.
+regaudit-fhe trust add --store trust_store.json --key-id acme-2026 --issuer acme \
+  --public-key acme.pub --fingerprint FINGERPRINT
+
+# The reviewer, per report: exit 0 only if it is accepted
+regaudit-fhe verify -i report.json --trusted-keys trust_store.json
+```
+
+The reviewer should get the public key and fingerprint over a channel they trust, never from a report. The [command line guide](https://github.com/BAder82t/regaudit-fhe/blob/master/docs/CLI.md) has every option.
+
+## What is in it
 
 - **Six audit calculations:** fairness, provenance, concordance, calibration, drift and disagreement, with plaintext as the default.
-- **Signed reports:** each result goes into a `report.v2` envelope signed with Ed25519, naming the issuer, the key and the audience.
+- **Signed reports:** with your own signing key, a result goes into a `report.v2` envelope signed with Ed25519, naming the issuer, the key and, if you set it, the audience. Without one, the command line and the server sign `report.v1` with a throwaway key.
 - **Verification on the reviewer's terms:** a report is accepted only if its key is on the reviewer's own trust list and the policy checks pass. Tampered reports and unknown issuers are refused, with a reason code.
 - **Command line, Python library, HTTP server and a local browser portal** (the portal is experimental).
 - **Optional local replay checking and a maximum report age**, off by default.
 - **An optional, experimental CKKS backend** for running the calculations on encrypted data. Today one process holds the key, so it is not a setup where the data holder and the evaluator are different parties.
 
-A signature shows who signed a claim. It does not show that the claim is true, that anything ran encrypted, or that any law or regulation is met.
-
-regaudit-fhe runs 6 audit calculations on an AI system: fairness, provenance, concordance, calibration, drift, and disagreement. Then it adds each result to a signed report that a regulator or auditor can check. A company can use it to show evidence on its model and the regulator would check this evidence with a list of keys it has approved.
-
-The calculations run on plaintext by default, and the command line and the HTTP server only run that plaintext path. The HTTP server's `/v1/audit/*` routes call the plaintext functions and sign with an ephemeral key generated for each request, so the report is self-signed `report.v1`. No encrypted path exists in the server. An optional library backend can run these calculations on CKKS encrypted data. In its current form, the same process holds the key and sees both the inputs and the result. This is not yet a deployment where the data holder and the evaluator are different parties. The encrypted backend is experimental and has not been independently qualified.
-
 > **Status.** This is a reference implementation and the verification core is a candidate. It has not had any independent external security audit. It does not make anything compliant. A report would be technical evidence that may be used to support a workflow for compliance. See [what is and isn't validated](https://github.com/BAder82t/regaudit-fhe/blob/master/docs/STATUS.md) and [the compliance scope](https://github.com/BAder82t/regaudit-fhe/blob/master/COMPLIANCE.md).
 
-## Install
+## Install options
 
 ```bash
 pip install regaudit-fhe                # audit, sign, verify, CLI (Python 3.10 or newer)
-pip install "regaudit-fhe[fhe]"         # adds the TenSEAL CKKS backend
-pip install "regaudit-fhe[server]"      # adds the HTTP server
+pip install "regaudit-fhe[fhe]"         # optional: the experimental TenSEAL CKKS backend
+pip install "regaudit-fhe[server]"      # optional: the HTTP server
 ```
 
 All the options are in [Installing and developing](https://github.com/BAder82t/regaudit-fhe/blob/master/docs/DEVELOPMENT.md).
@@ -60,43 +87,9 @@ print(result.accepted, result.trust_status, result.blocking_reasons)
 
 The [command line](https://github.com/BAder82t/regaudit-fhe/blob/master/docs/CLI.md) does the same thing, and [this example](https://github.com/BAder82t/regaudit-fhe/blob/master/examples/strict_verification_quickstart.py) also shows forged and tampered reports. The example needs regaudit-fhe 0.3.0 or later: with 0.2.1 it stops at `import regaudit_fhe.claim_labels`. A source install of this repository has that module, see [Installing and developing](https://github.com/BAder82t/regaudit-fhe/blob/master/docs/DEVELOPMENT.md).
 
-## Evidence Verification Portal (experimental)
-
-The [Evidence Verification Portal](https://github.com/BAder82t/regaudit-fhe/blob/master/portal/README.md) is a local browser page for checking a signed report without the command line. It is experimental. It calls the published `regaudit-fhe` 0.2.1 verifier and shows what it returns. It listens on `127.0.0.1` only and has no sign-in. It is not a regulatory certification and not proof of encrypted computation.
-
-The verdict depends on the trusted issuers your administrator configured. A valid signature alone shows only that the report was not changed after it was signed. It does not establish who the issuer is, and it does not show that any encrypted computation happened. The screenshots below use a synthetic sample report, signed with a demonstration key, and a demonstration trust list made by the Portal's demo setup. The steps to run it with that sample data are in the [Portal guide](https://github.com/BAder82t/regaudit-fhe/blob/master/portal/README.md).
-
-**1. Upload.** Choose a signed report file. Uploads are limited to 1 MB, checked and not kept.
-
-![The Portal start page with a drop area for a report file and a Verify report button](https://raw.githubusercontent.com/BAder82t/regaudit-fhe/82ea82ab6543223f030d21b307f2aad255ee5419/docs/images/portal/portal-upload.png)
-
-*The start page before a report is chosen. The security limitation notice is on every page.*
-
-**2. Verify.** Press **Verify report**. The verdict is the verifier's own `TRUSTED`, `SELF_SIGNED_ONLY` or `INVALID`, shown with the reason, the limits of the result and the encryption claims as the signer states them.
-
-![The Portal result for a synthetic sample whose signing key is not in the demonstration trust list: verdict INVALID, reason code ISSUER_UNKNOWN, the limits of the result and the encryption claims shown as statements](https://raw.githubusercontent.com/BAder82t/regaudit-fhe/82ea82ab6543223f030d21b307f2aad255ee5419/docs/images/portal/portal-verification-result.png)
-
-*A synthetic sample signed with a key that is not in the demonstration trust list. The verdict is INVALID with reason code ISSUER_UNKNOWN. The issuer name is shown as stated in the report, not confirmed.*
-
-**3. Export.** Press **Download result** to save the result as a JSON file.
-
-![The Save the result step of the Portal with the Download result button and the saved file name](https://raw.githubusercontent.com/BAder82t/regaudit-fhe/82ea82ab6543223f030d21b307f2aad255ee5419/docs/images/portal/portal-export.png)
-
-*The export step after Download result was pressed. The page names the saved file, here `verification-result-2-untrusted-signer-db1e36adac7f.json`, which comes from the same synthetic sample.*
-
-Signature verification does not verify that any FHE (encrypted) computation was executed.
-
-### Portal security limitation, published v0.2.1
-
-Published regaudit-fhe v0.2.1 does not enforce the strict filesystem ownership and writable-permission protections for local trust-store and replay-state files introduced in the unreleased 0.3.0 source.
-
-Users with sufficient filesystem access may be able to modify those files. A valid report signature does not prove that the signing key was enrolled by an authenticated administrator.
-
-These protections are not included in the published v0.2.1 package. Do not rely on that version for security guarantees requiring them.
-
 ## What the answer means
 
-The company runs an audit and signs the result with its private key. The regulator keeps its own list of approved keys called the trust store. A report cannot add itself to this list. The verifier can check the report against this list and give one of three answers.
+The reviewer keeps their own list of approved keys, called the trust store. A report cannot add itself to this list. The verifier checks the report against it and gives one of three answers.
 
 | Answer | In plain words | What to do |
 | --- | --- | --- |
@@ -136,6 +129,24 @@ A report will contain the public key that can check its own signature. Anyone ca
 
 This is abridged. The full format is in [Report format and JSON schemas](https://github.com/BAder82t/regaudit-fhe/blob/master/docs/REPORT_FORMAT.md).
 
+## Encrypted calculation (optional, experimental)
+
+You do not need encryption to sign or verify a report. The calculations run on plaintext by default, and the command line and the HTTP server only run that plaintext path. The HTTP server's `/v1/audit/*` routes call the plaintext functions and sign with an ephemeral key generated for each request, so the report is self-signed `report.v1`. No encrypted path exists in the server.
+
+An optional library backend (`[fhe]`) can run the calculations on CKKS encrypted data. In its current form, the same process holds the key and sees both the inputs and the result. This is not yet a deployment where the data holder and the evaluator are different parties. The encrypted backend is experimental and has not been independently qualified. See [Primitives](https://github.com/BAder82t/regaudit-fhe/blob/master/docs/PRIMITIVES.md#encrypted-execution-needs-fhe).
+
+## Evidence Verification Portal (experimental)
+
+The [Evidence Verification Portal](https://github.com/BAder82t/regaudit-fhe/blob/master/portal/README.md) is a local browser page for checking a signed report without the command line. It is experimental. It calls the published `regaudit-fhe` 0.2.1 verifier, listens on `127.0.0.1` only and has no sign-in. It is not a regulatory certification and not proof of encrypted computation. Signature verification does not verify that any FHE (encrypted) computation was executed. [Screenshots and what the verdict means](https://github.com/BAder82t/regaudit-fhe/blob/master/docs/PORTAL.md).
+
+### Portal security limitation, published v0.2.1
+
+Published regaudit-fhe v0.2.1 does not enforce the strict filesystem ownership and writable-permission protections for local trust-store and replay-state files introduced in the unreleased 0.3.0 source.
+
+Users with sufficient filesystem access may be able to modify those files. A valid report signature does not prove that the signing key was enrolled by an authenticated administrator.
+
+These protections are not included in the published v0.2.1 package. Do not rely on that version for security guarantees requiring them.
+
 ## Limits to know first
 
 Replay detection is local to the verifier's own store. `RECORDED_LOCAL` means that this report was recorded in this store. `replay_durable` would indicate if this record would survive a restart. The storage check behind that is in the unreleased 0.3.0 source and not in published v0.2.1. This is not global single-use protection.
@@ -155,6 +166,7 @@ The 0.1.1 and 0.2.0 release records use wording about review ("waived") that can
 | [Walkthrough](https://github.com/BAder82t/regaudit-fhe/blob/master/docs/WALKTHROUGH.md) | A hands-on run from key to verdict, with real output. |
 | [Signing and verifying](https://github.com/BAder82t/regaudit-fhe/blob/master/docs/SIGN_AND_VERIFY.md) | The trust rules, reading a result, the older API, verifying over HTTP. |
 | [Command line](https://github.com/BAder82t/regaudit-fhe/blob/master/docs/CLI.md) | Commands, options, full exit codes, server notes. |
+| [Portal](https://github.com/BAder82t/regaudit-fhe/blob/master/docs/PORTAL.md) | Screenshots of the experimental browser portal and the limits of its verdict. |
 | [Primitives](https://github.com/BAder82t/regaudit-fhe/blob/master/docs/PRIMITIVES.md) | The six calculations, depth, encrypted execution, benchmarks. |
 | [Report format](https://github.com/BAder82t/regaudit-fhe/blob/master/docs/REPORT_FORMAT.md) | The signed report and the JSON schemas. |
 | [Status](https://github.com/BAder82t/regaudit-fhe/blob/master/docs/STATUS.md) | What is checked, what is not provided, what ships. |

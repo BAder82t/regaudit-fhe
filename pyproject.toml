@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "regaudit-fhe"
 version = "0.3.0.dev0"
-description = "Depth-tracked regulatory audit primitives with a plaintext model and an optional TenSEAL CKKS backend."
+description = "Signed, checkable evidence for AI audits: run a fairness, drift or other check, sign the result, and verify it against keys you chose."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "AGPL-3.0-or-later" }
