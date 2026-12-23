@@ -35,13 +35,13 @@ An unsafe store is refused or reported. Nothing in this page makes a store more 
   removes the temporary file.
 - Reading, validating and writing happen under an exclusive `flock` on the directory that holds the store. This orders
   concurrent `regaudit-fhe` runs that edit the store on one local filesystem, so two edits do not lose each other's change.
-  No lock file is created and the store format does not change. `trust add`, `trust retire` and `trust revoke` take this
-  lock. `trust migrate` writes a new file and refuses an existing target; it does not take it.
+  No lock file is created and the store format does not change. `trust add`, `trust retire`, `trust revoke` and `trust scope` take
+  this lock. `trust migrate` writes a new file and refuses an existing target; it does not take it.
 - Where the lock cannot be taken, the command refuses (exit 3, `cannot lock`) and writes nothing. That includes a platform
   without `flock` and a store directory the account cannot open for reading (for example mode 0300, which worked before the
   lock existed). Locking the store file instead would not order writers, because the replace creates a new file, so the
   command does not fall back to it. Make the directory readable, or do not use `trust add` there.
-- `trust retire` and `trust revoke` also re-read the store just before the replace and refuse if it changed.
+- `trust retire`, `trust revoke` and `trust scope` also re-read the store just before the replace and refuse if it changed.
 
 ## Write outcomes and recovery
 
@@ -62,7 +62,7 @@ that works; if the sync fails again it exits 3 with the same message. The same `
 entry that is no longer plain `active`, is refused with exit 2 as before. No file needs editing by hand. For `trust retire`
 and `trust revoke`, check with `trust status`; the edit is in the store, and a repeat reports what the store now holds.
 
-**Operations that can end in outcome 2:** the store replace in `trust add`, `trust retire` and `trust revoke` (directory open or
+**Operations that can end in outcome 2:** the store replace in `trust add`, `trust retire`, `trust revoke` and `trust scope` (directory open or
 `fsync` after the replace), and the re-sync on an identical `trust add` repeat. `trust migrate` creates a new file and removes it
 if its directory sync fails, so it ends in outcome 1. The replay file and the revocation pin and state stores have their own
 commit code and are not changed here.

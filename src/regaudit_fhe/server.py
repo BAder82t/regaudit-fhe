@@ -214,9 +214,15 @@ class ServerConfig:
     # Longest gap, in seconds, between two chunks of a request body (and before the first one). A body that
     # stalls longer is answered 408 and its share of the in-flight budget is released. 0 disables.
     body_idle_timeout_s: float = 10.0
-    # Authenticate before the body of /v1/audit is read and parsed. Off by default: switching it on changes
-    # the answer to an unauthenticated or unauthorised request with a malformed body from 422 to 401/403.
-    auth_before_body: bool = False
+    # Minimum body rate, the scheme of Apache mod_reqtimeout ``body=20,MinRate=500``: a body gets
+    # ``body_min_rate_grace_s`` seconds, and every byte received adds ``1 / body_min_rate_bps`` seconds. A body
+    # that falls behind is answered 408 and its share of the in-flight budget is released. 0 disables.
+    body_min_rate_bps: int = 500
+    body_min_rate_grace_s: float = 20.0
+    # Authenticate before the body of /v1/audit is read and parsed (the default since 0.3.0), so a refused
+    # caller costs no read or parse. False keeps the 0.2 order, in which an unauthenticated or unauthorised
+    # request with a malformed body was answered 422 (or 503 while the body budget was used up), not 401/403.
+    auth_before_body: bool = True
     # Structural limits for the body of /v1/verify (depth counts the ``{"envelope": ...}`` wrapper as 1).
     # A genuine envelope is depth 4 or less and holds fewer than 20 members per container.
     verify_max_json_depth: int = 16
@@ -448,6 +454,16 @@ def _env_raw(name: str) -> str | None:
     return None if raw == "" else raw
 
 
+def _env_switch(name: str, default: bool) -> bool:
+    """``1`` or ``0``; unset or empty gives ``default``. Anything else is refused, so a typo cannot flip it."""
+    raw = _env_raw(name)
+    if raw is None:
+        return default
+    if raw not in ("0", "1"):
+        raise PolicyError(f"{name} must be 0 or 1")
+    return raw == "1"
+
+
 def _env_float(name: str) -> float | None:
     raw = _env_raw(name)
     if raw is None:
@@ -537,6 +553,23 @@ def validate_numeric_config(config: ServerConfig) -> None:
         raise PolicyError(
             f"body_idle_timeout_s must be a finite number of seconds between 0 (disabled) and {MAX_SECONDS_SETTING:g}"
         )
+    rate = config.body_min_rate_bps
+    if isinstance(rate, bool) or not isinstance(rate, int) or not 0 <= rate <= MAX_COUNT_SETTING:
+        raise PolicyError(
+            f"body_min_rate_bps must be a whole number of bytes per second between 0 (disabled) and {MAX_COUNT_SETTING}"
+        )
+    grace = config.body_min_rate_grace_s
+    if (
+        isinstance(grace, bool)
+        or not isinstance(grace, (int, float))
+        or not 0 <= grace <= MAX_SECONDS_SETTING  # before isfinite: a huge int would overflow there
+        or not math.isfinite(grace)
+        or (rate > 0 and grace <= 0)
+    ):
+        raise PolicyError(
+            "body_min_rate_grace_s must be a finite number of seconds, above 0 when a minimum rate is set, "
+            f"and at most {MAX_SECONDS_SETTING:g}"
+        )
     if not isinstance(config.auth_before_body, bool):
         raise PolicyError("auth_before_body must be a boolean")
     for name, floor in (("verify_max_json_depth", 8), ("verify_max_elements", 1024)):
@@ -609,7 +642,9 @@ def load_config_from_env(*, trust_store_path: str | None = None) -> ServerConfig
             "REGAUDIT_FHE_MAX_INFLIGHT_BODY_BYTES", minimum=1
         ),
         body_idle_timeout_s=_env_seconds("REGAUDIT_FHE_BODY_IDLE_TIMEOUT_S", 10.0),
-        auth_before_body=os.environ.get("REGAUDIT_FHE_AUTH_BEFORE_BODY", "0") == "1",
+        body_min_rate_bps=_env_int("REGAUDIT_FHE_BODY_MIN_RATE", 500, minimum=0),
+        body_min_rate_grace_s=_env_seconds("REGAUDIT_FHE_BODY_MIN_RATE_GRACE_S", 20.0),
+        auth_before_body=_env_switch("REGAUDIT_FHE_AUTH_BEFORE_BODY", True),
         verify_max_json_depth=_env_int(
             "REGAUDIT_FHE_VERIFY_MAX_JSON_DEPTH", 16, minimum=8, maximum=1 << 31
         ),
@@ -1058,33 +1093,61 @@ class _Refusal(Exception):
 RETRY_AFTER_BUSY_S = "1"
 
 
+# Past the minimum-rate deadline, the longest the body reader still waits: long enough to take a chunk that has
+# already arrived, far too short for a client to keep a request alive with it.
+_RATE_POLL_S = 0.001
+
+
 async def _read_body(
     request: Request,
     max_bytes: int,
     budget: IngressBudget,
     operation: str,
     idle_s: float = 0.0,
+    *,
+    min_rate_bps: int = 0,
+    min_rate_grace_s: float = 0.0,
 ) -> bytes:
     """Read the request body (chunked bodies included) within the per-request and the shared byte budget.
 
     ``idle_s > 0`` is a body-inactivity deadline: if no chunk arrives for that long (also before the first
-    one) the read is abandoned with a 408 and the bytes already charged are released at once. It bounds the
-    time a *stalled* client can hold the shared budget; it is not a minimum transfer rate. The budget is
-    released on every exit path (success, refusal, deadline, client disconnect, cancellation).
+    one) the read is abandoned with a 408 (``BODY_TIMEOUT``) and the bytes already charged are released at
+    once. It bounds the time a *stalled* client can hold the shared budget. ``min_rate_bps > 0`` is a minimum
+    transfer rate: the body has ``min_rate_grace_s`` seconds, every byte received adds ``1 / min_rate_bps``
+    seconds, and a body that falls behind that deadline gets a 408 (``BODY_TOO_SLOW``), so a client that
+    trickles bytes cannot hold its share until the request timeout. The budget is released on every exit path
+    (success, refusal, deadline, client disconnect, cancellation).
     """
     received = bytearray()
     charged = 0
     stream = request.stream().__aiter__()
+    loop = asyncio.get_running_loop()
+    rate_deadline = loop.time() + min_rate_grace_s if min_rate_bps > 0 else None
     try:
         while True:
+            wait = idle_s if idle_s > 0 else None
+            rate_bound = False
+            if rate_deadline is not None:
+                left = rate_deadline - loop.time()
+                if wait is None or left < wait:
+                    # Past the deadline a chunk that has already arrived (or the end of the body) is still
+                    # taken, but nothing more is waited for. A wait of 0 would refuse data already here.
+                    wait, rate_bound = max(left, _RATE_POLL_S), True
             try:
-                if idle_s > 0:
-                    chunk = await asyncio.wait_for(stream.__anext__(), idle_s)
+                if wait is not None:
+                    chunk = await asyncio.wait_for(stream.__anext__(), wait)
                 else:
                     chunk = await stream.__anext__()
             except StopAsyncIteration:
                 break
             except asyncio.TimeoutError:
+                if rate_bound:
+                    raise _Refusal(
+                        408,
+                        "BODY_TOO_SLOW",
+                        "the request body arrived more slowly than the minimum rate",
+                        operation=operation,
+                    ) from None
                 raise _Refusal(
                     408,
                     "BODY_TIMEOUT",
@@ -1110,6 +1173,8 @@ async def _read_body(
                     reason="ingress_budget",
                 )
             charged += len(chunk)
+            if rate_deadline is not None:
+                rate_deadline += len(chunk) / min_rate_bps
         return bytes(received)
     finally:
         budget.release(charged)
@@ -1136,6 +1201,9 @@ def _strict_body_dependency(
     operation: str,
     idle_s: float = 0.0,
     after: Callable[..., Any] | None = None,
+    *,
+    min_rate_bps: int = 0,
+    min_rate_grace_s: float = 0.0,
 ) -> Callable[..., Any]:
     """Body dependency parsed under the strict policy of /v1/verify.
 
@@ -1144,7 +1212,15 @@ def _strict_body_dependency(
     """
 
     async def dependency(request: Request) -> dict[str, Any]:
-        raw = await _read_body(request, max_bytes, budget, operation, idle_s)
+        raw = await _read_body(
+            request,
+            max_bytes,
+            budget,
+            operation,
+            idle_s,
+            min_rate_bps=min_rate_bps,
+            min_rate_grace_s=min_rate_grace_s,
+        )
         return _parse_strict_json_object(raw, max_bytes)
 
     if after is None:
@@ -1416,8 +1492,8 @@ def build_app(
     )
     async def audit(
         primitive: str,
-        # Declared before the caller so the body is still read (and size-limited) before
-        # authentication, exactly as the former ``Body(...)`` parameter was.
+        # With ``auth_before_body`` (the default) this dependency authenticates the caller before it reads
+        # the body. With it off, the body is read (and size-limited) before authentication, as in 0.2.
         payload: dict[str, Any] = Depends(
             _strict_body_dependency(
                 config.max_body_bytes,
@@ -1425,6 +1501,8 @@ def build_app(
                 "audit",
                 config.body_idle_timeout_s,
                 run_auth if config.auth_before_body else None,
+                min_rate_bps=config.body_min_rate_bps,
+                min_rate_grace_s=config.body_min_rate_grace_s,
             )
         ),
         caller: Caller = Depends(run_auth),
@@ -1519,7 +1597,13 @@ def build_app(
         # Read the body ourselves so the size limit also covers chunked uploads
         # that carry no Content-Length, then parse it strictly.
         raw = await _read_body(
-            request, config.max_body_bytes, ingress_budget, "verify", config.body_idle_timeout_s
+            request,
+            config.max_body_bytes,
+            ingress_budget,
+            "verify",
+            config.body_idle_timeout_s,
+            min_rate_bps=config.body_min_rate_bps,
+            min_rate_grace_s=config.body_min_rate_grace_s,
         )
         try:
             payload = loads_strict(raw, max_bytes=config.max_body_bytes)

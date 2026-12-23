@@ -248,6 +248,14 @@ subject digest and the predicate type. It does not do step 3 or step 4: it does 
 lifecycle, timestamps, audience, age or replay. A tool that says "verified" has checked much less than
 regaudit-fhe's `TRUSTED`.
 
+On the command line, `regaudit-fhe verify --trusted-keys STORE` and `regaudit-fhe evaluate` read this format as well
+as v1, with the same exit codes. `verify` without a trust store refuses it, with or without `--allow-self-signed`.
+The experimental revocation options do not support it and refuse it. No command produces it: use
+`regaudit_fhe.ai_run_v2.ai_run_statement_v2`. The HTTP server's `/v1/verify` does not read it and answers 422.
+
+With replay recording on, `evaluate` and `evaluate_evidence` record a statement only when the buyer's policy accepts
+it. A statement the policy rejects can be presented again.
+
 ## Example
 
 The values are illustrative. The digests are SHA-256 of short placeholder strings, not of real files.

@@ -263,6 +263,220 @@ def test_the_idle_deadline_can_be_switched_off() -> None:
     asyncio.run(go())
 
 
+# ---------------------------------------------------------------------------
+# (a2) minimum body rate: a grace period, then each byte buys 1/rate seconds more
+#      (the scheme of Apache mod_reqtimeout's ``body=20,MinRate=500``)
+# ---------------------------------------------------------------------------
+
+SLOW_BODY = GOOD_BODY + b" " * (700 - len(GOOD_BODY))  # 35 chunks of 20 bytes, 0.1 s apart: 200 B/s
+
+
+def test_the_minimum_rate_is_on_by_default() -> None:
+    cfg = _cfg()  # does not set the rate, so these are the dataclass defaults
+    assert (cfg.body_min_rate_bps, cfg.body_min_rate_grace_s) == (500, 20.0)
+
+
+def test_a_body_slower_than_the_minimum_rate_is_answered_408_and_frees_the_budget(
+    budgets: list[IngressBudget],
+) -> None:
+    async def go() -> None:
+        app = build_app(
+            config=_cfg(body_idle_timeout_s=5.0, body_min_rate_bps=400, body_min_rate_grace_s=0.5)
+        )
+        delivered: list[bytes] = []
+        status, raw, dt = await _call(app, AUDIT, _paced(SLOW_BODY, 35, 0.1, delivered))
+        assert status == 408, raw
+        body = json.loads(raw)
+        assert body["code"] == "BODY_TOO_SLOW" and body["operation"] == "audit"
+        # The deadline is 0.5 s + received/400 s, so 200 B/s falls behind it after about 1.1 s.
+        assert 0.5 < dt < 4.0 and len(delivered) < 35
+        assert budgets[-1].held == 0
+        # Positive control, same config: the same body at 2000 B/s is served.
+        assert (await _call(app, AUDIT, _paced(SLOW_BODY, 7, 0.05)))[0] == 200
+
+    asyncio.run(go())
+
+
+def test_a_slow_body_above_the_minimum_rate_is_served_after_the_grace_period() -> None:
+    async def go() -> None:
+        app = build_app(
+            config=_cfg(body_idle_timeout_s=5.0, body_min_rate_bps=100, body_min_rate_grace_s=0.5)
+        )
+        status, raw, dt = await _call(app, AUDIT, _paced(SLOW_BODY, 35, 0.1))
+        assert status == 200, raw
+        assert dt > 2.0  # well past the 0.5 s grace period
+
+    asyncio.run(go())
+
+
+def test_with_the_minimum_rate_off_the_same_slow_body_is_served() -> None:
+    async def go() -> None:
+        app = build_app(config=_cfg(body_idle_timeout_s=5.0, body_min_rate_bps=0))
+        status, raw, _ = await _call(app, AUDIT, _paced(SLOW_BODY, 35, 0.1))
+        assert status == 200, raw
+
+    asyncio.run(go())
+
+
+def test_the_idle_deadline_and_the_minimum_rate_are_told_apart() -> None:
+    async def never() -> dict[str, Any]:
+        await asyncio.sleep(3600)
+        return {"type": "http.disconnect"}
+
+    async def go() -> None:
+        # The idle deadline comes first: BODY_TIMEOUT.
+        app = build_app(
+            config=_cfg(body_idle_timeout_s=0.3, body_min_rate_bps=100, body_min_rate_grace_s=5.0)
+        )
+        status, raw, _ = await _call(app, AUDIT, _stalled(b"x" * 10))
+        assert status == 408 and json.loads(raw)["code"] == "BODY_TIMEOUT"
+        # The rate deadline comes first: BODY_TOO_SLOW, also for a body that never starts.
+        app = build_app(
+            config=_cfg(body_idle_timeout_s=5.0, body_min_rate_bps=100, body_min_rate_grace_s=0.3)
+        )
+        status, raw, dt = await _call(app, AUDIT, never)
+        assert status == 408 and json.loads(raw)["code"] == "BODY_TOO_SLOW" and dt < 3.0
+        # With the idle deadline off, the rate still applies.
+        app = build_app(
+            config=_cfg(body_idle_timeout_s=0, body_min_rate_bps=100, body_min_rate_grace_s=0.3)
+        )
+        status, raw, _ = await _call(app, AUDIT, _stalled(b"x" * 10))
+        assert status == 408 and json.loads(raw)["code"] == "BODY_TOO_SLOW"
+
+    asyncio.run(go())
+
+
+def test_the_minimum_rate_applies_to_verify_too(budgets: list[IngressBudget]) -> None:
+    async def go() -> None:
+        app = build_app(
+            config=_cfg(
+                allow_self_signed=True,
+                body_idle_timeout_s=5.0,
+                body_min_rate_bps=400,
+                body_min_rate_grace_s=0.5,
+            )
+        )
+        status, raw, _ = await _call(app, "/v1/verify", _paced(SLOW_BODY, 35, 0.1))
+        assert status == 408
+        assert json.loads(raw)["code"] == "BODY_TOO_SLOW"
+        assert json.loads(raw)["operation"] == "verify"
+        assert budgets[-1].held == 0
+
+    asyncio.run(go())
+
+
+def test_a_complete_body_is_not_refused_when_the_rate_deadline_passes_between_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stall between two reads can push the clock past the deadline after the last chunk has arrived. The end of
+    the body is then already there and must be taken, not refused as too slow. (A stall *during* a wait is the
+    documented event-loop limitation that the idle timeout shares.)"""
+    charges = 0
+
+    class Stalling(IngressBudget):
+        def charge(self, n: int) -> bool:
+            nonlocal charges
+            charges += 1
+            if charges == 2:
+                time.sleep(1.0)  # blocks the event loop past the 0.5 s deadline, outside any wait
+            return super().charge(n)
+
+    monkeypatch.setattr(server, "IngressBudget", Stalling)
+    first, rest = SLOW_BODY[:10], SLOW_BODY[10:]
+    calls = 0
+
+    async def receive() -> dict[str, Any]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return {"type": "http.request", "body": first, "more_body": True}
+        if calls == 2:
+            return {"type": "http.request", "body": rest, "more_body": False}
+        await asyncio.sleep(3600)
+        return {"type": "http.disconnect"}
+
+    async def go() -> None:
+        # At 100000 B/s the 700 bytes add only 7 ms, so the deadline stays at about 0.5 s.
+        app = build_app(
+            config=_cfg(
+                body_idle_timeout_s=5.0, body_min_rate_bps=100_000, body_min_rate_grace_s=0.5
+            )
+        )
+        status, raw, dt = await _call(app, AUDIT, receive)
+        assert status == 200, raw
+        assert dt > 1.0  # the stall did happen
+
+    asyncio.run(go())
+
+
+def test_the_default_rate_reaches_both_routes(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[tuple[str, int, float]] = []
+    real = server._read_body
+
+    async def spy(*args: Any, **kwargs: Any) -> bytes:
+        seen.append((args[3], kwargs["min_rate_bps"], kwargs["min_rate_grace_s"]))
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(server, "_read_body", spy)
+
+    async def go() -> None:
+        app = build_app(config=_cfg(allow_self_signed=True))
+        await _call(app, AUDIT, _whole(GOOD_BODY))
+        await _call(app, "/v1/verify", _whole(b"{}"))
+
+    asyncio.run(go())
+    assert seen == [("audit", 500, 20.0), ("verify", 500, 20.0)]
+
+
+def test_the_minimum_rate_settings_are_read_strictly(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("REGAUDIT_FHE_BODY_MIN_RATE", "REGAUDIT_FHE_BODY_MIN_RATE_GRACE_S"):
+        monkeypatch.delenv(name, raising=False)
+    cfg = load_config_from_env()
+    assert (cfg.body_min_rate_bps, cfg.body_min_rate_grace_s) == (500, 20.0)
+    monkeypatch.setenv("REGAUDIT_FHE_BODY_MIN_RATE", "0")
+    monkeypatch.setenv("REGAUDIT_FHE_BODY_MIN_RATE_GRACE_S", "0")
+    cfg = load_config_from_env()
+    assert (cfg.body_min_rate_bps, cfg.body_min_rate_grace_s) == (0, 0.0)  # off
+    monkeypatch.setenv("REGAUDIT_FHE_BODY_MIN_RATE", "1000")
+    monkeypatch.setenv("REGAUDIT_FHE_BODY_MIN_RATE_GRACE_S", "7.5")
+    cfg = load_config_from_env()
+    assert (cfg.body_min_rate_bps, cfg.body_min_rate_grace_s) == (1000, 7.5)
+    for name, bad in (
+        ("REGAUDIT_FHE_BODY_MIN_RATE", "-1"),
+        ("REGAUDIT_FHE_BODY_MIN_RATE", "1.5"),
+        ("REGAUDIT_FHE_BODY_MIN_RATE", "fast"),
+        ("REGAUDIT_FHE_BODY_MIN_RATE", " 500"),
+        (
+            "REGAUDIT_FHE_BODY_MIN_RATE_GRACE_S",
+            "0",
+        ),  # a rate with no grace period refuses every body
+        ("REGAUDIT_FHE_BODY_MIN_RATE_GRACE_S", "nan"),
+        ("REGAUDIT_FHE_BODY_MIN_RATE_GRACE_S", "-1"),
+        ("REGAUDIT_FHE_BODY_MIN_RATE_GRACE_S", "1e999"),
+    ):
+        monkeypatch.setenv(name, bad)
+        with pytest.raises(PolicyError):
+            load_config_from_env()
+        monkeypatch.setenv("REGAUDIT_FHE_BODY_MIN_RATE", "1000")
+        monkeypatch.setenv("REGAUDIT_FHE_BODY_MIN_RATE_GRACE_S", "7.5")
+
+
+def test_embedding_minimum_rate_values_are_validated() -> None:
+    for kw in (
+        {"body_min_rate_bps": True},
+        {"body_min_rate_bps": -1},
+        {"body_min_rate_bps": 1.5},
+        {"body_min_rate_grace_s": 0},
+        {"body_min_rate_grace_s": float("nan")},
+        {"body_min_rate_grace_s": float("inf")},
+        {"body_min_rate_grace_s": True},
+        {"body_min_rate_grace_s": 10**400},  # too large for a float: refused, not an OverflowError
+    ):
+        with pytest.raises(PolicyError):
+            build_app(config=_cfg(**kw))
+    build_app(config=_cfg(body_min_rate_bps=0, body_min_rate_grace_s=0))  # off: the grace is unused
+
+
 def test_idle_deadline_applies_to_verify_too(budgets: list[IngressBudget]) -> None:
     async def go() -> None:
         app = build_app(config=_cfg(body_idle_timeout_s=0.3, allow_self_signed=True))
@@ -313,7 +527,7 @@ def test_budget_is_released_after_disconnect_cancellation_and_timeout(
 
 
 # ---------------------------------------------------------------------------
-# (c) authenticate before reading the body (opt in)
+# (c) authenticate before reading the body (on by default since 0.3.0)
 # ---------------------------------------------------------------------------
 
 KEYS = {"k-run": frozenset({"audit:run"}), "k-read": frozenset({"audit:read"})}
@@ -321,13 +535,84 @@ BEARER = [(b"authorization", b"Bearer k-run")]
 MALFORMED = b'{"y_true": [1,'
 
 
-def test_default_order_is_unchanged_body_is_parsed_before_authentication() -> None:
+def test_by_default_the_caller_is_authenticated_before_the_body_is_read() -> None:
+    pulled = 0
+
+    async def counting() -> dict[str, Any]:
+        nonlocal pulled
+        pulled += 1
+        return {"type": "http.request", "body": MALFORMED, "more_body": False}
+
     async def go() -> None:
+        assert _cfg().auth_before_body is True  # the dataclass default (_cfg does not set it)
         app = build_app(config=_cfg(dev_mode=False, api_keys=KEYS))
-        assert (await _call(app, AUDIT, _whole(MALFORMED)))[0] == 422
+        assert (await _call(app, AUDIT, counting))[0] == 401
+        assert pulled == 0  # the body was never touched
+        wrong_scope = [(b"authorization", b"Bearer k-read")]
+        assert (await _call(app, AUDIT, _whole(MALFORMED), wrong_scope))[0] == 403
         assert (await _call(app, AUDIT, _whole(GOOD_BODY)))[0] == 401
+        # Positive control: an authorised caller is served as before, a malformed body is still 422.
+        assert (await _call(app, AUDIT, _whole(GOOD_BODY), BEARER))[0] == 200
+        assert (await _call(app, AUDIT, _whole(MALFORMED), BEARER))[0] == 422
 
     asyncio.run(go())
+
+
+def test_auth_before_body_off_keeps_the_parse_first_order() -> None:
+    async def go() -> None:
+        app = build_app(config=_cfg(dev_mode=False, api_keys=KEYS, auth_before_body=False))
+        assert (await _call(app, AUDIT, _whole(MALFORMED)))[0] == 422
+        assert (await _call(app, AUDIT, _whole(GOOD_BODY)))[0] == 401
+        assert (await _call(app, AUDIT, _whole(GOOD_BODY), BEARER))[0] == 200
+
+    asyncio.run(go())
+
+
+def test_by_default_a_stalled_unauthenticated_body_is_refused_at_once(
+    budgets: list[IngressBudget],
+) -> None:
+    async def go() -> None:
+        app = build_app(config=_cfg(dev_mode=False, api_keys=KEYS))
+        status, _, elapsed = await asyncio.wait_for(
+            _call(app, AUDIT, _stalled(b"x" * 30000)), timeout=20
+        )
+        assert status == 401 and elapsed < 5  # not 408 after the 10 s idle timeout
+        assert budgets[-1].held == 0
+
+    asyncio.run(go())
+
+
+def test_by_default_an_unauthenticated_caller_gets_401_while_the_body_budget_is_used_up(
+    budgets: list[IngressBudget],
+) -> None:
+    async def go() -> None:
+        app = build_app(config=_cfg(dev_mode=False, api_keys=KEYS, max_inflight_body_bytes=1 << 20))
+        holder = asyncio.ensure_future(_call(app, AUDIT, _stalled(b"x" * (1 << 20)), BEARER))
+        await asyncio.sleep(0.2)
+        assert budgets[-1].held == 1 << 20
+        # Control: an authorised caller is refused because the budget is used up.
+        assert (await _call(app, AUDIT, _whole(GOOD_BODY), BEARER))[0] == 503
+        assert (await _call(app, AUDIT, _whole(GOOD_BODY)))[0] == 401
+        holder.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await holder
+
+    asyncio.run(go())
+
+
+def test_the_auth_before_body_setting_is_on_by_default_and_read_strictly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("REGAUDIT_FHE_AUTH_BEFORE_BODY", raising=False)
+    assert load_config_from_env().auth_before_body is True
+    for raw, expected in (("", True), ("1", True), ("0", False)):
+        monkeypatch.setenv("REGAUDIT_FHE_AUTH_BEFORE_BODY", raw)
+        assert load_config_from_env().auth_before_body is expected
+    # A typo must not switch the check off: anything but 0 or 1 is refused at startup.
+    for bad in ("true", "false", "yes", "no", "on", "off", "True", " 1", "1 ", "01", "2", "-1"):
+        monkeypatch.setenv("REGAUDIT_FHE_AUTH_BEFORE_BODY", bad)
+        with pytest.raises(PolicyError, match="REGAUDIT_FHE_AUTH_BEFORE_BODY"):
+            load_config_from_env()
 
 
 def test_auth_before_body_refuses_without_reading_or_parsing(

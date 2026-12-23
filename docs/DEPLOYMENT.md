@@ -62,7 +62,9 @@ All configuration is supplied via environment variables.
 | `REGAUDIT_FHE_QUEUE_WAIT_S`           | `5`           | Longest wait for a slot before a 503 `queue_wait_timeout`.              |
 | `REGAUDIT_FHE_MAX_CONCURRENT_VERIFIES`| `4`           | Verifications computed at the same time.                                |
 | `REGAUDIT_FHE_BODY_IDLE_TIMEOUT_S`    | `10`          | Longest gap between two chunks of a request body (also before the first). A stalled body gets `408` (`code: BODY_TIMEOUT`) and releases its in-flight budget. `0` disables. |
-| `REGAUDIT_FHE_AUTH_BEFORE_BODY`       | `0`           | `1` authenticates `/v1/audit` callers before the body is read and parsed (see "Order of checks"). |
+| `REGAUDIT_FHE_BODY_MIN_RATE`          | `500`         | Minimum body rate in bytes per second once the grace period below has passed. A body that falls behind gets `408` (`code: BODY_TOO_SLOW`) and releases its in-flight budget. `0` disables. |
+| `REGAUDIT_FHE_BODY_MIN_RATE_GRACE_S`  | `20`          | Seconds a body gets before the minimum rate applies; every byte received adds `1 / REGAUDIT_FHE_BODY_MIN_RATE` seconds (Apache `mod_reqtimeout` `body=20,MinRate=500`). Must be above `0` while a rate is set. |
+| `REGAUDIT_FHE_AUTH_BEFORE_BODY`       | `1`           | `1` authenticates `/v1/audit` callers before the body is read and parsed; `0` keeps the 0.2 order, in which the body is read and parsed first. Any other value is refused at startup (see "Authentication order"). |
 | `REGAUDIT_FHE_VERIFY_MAX_JSON_DEPTH`  | `16`          | Deepest nesting `/v1/verify` accepts (the `{"envelope": ...}` wrapper is depth 1; a genuine envelope is depth 4 or less). Minimum 8. |
 | `REGAUDIT_FHE_VERIFY_MAX_ELEMENTS`    | `65536`       | Longest array / widest object, and total array elements, in a `/v1/verify` body (a genuine envelope has fewer than 20 members per container). Minimum 1024. |
 | `REGAUDIT_FHE_HEADER_TIMEOUT_S`       | `10`          | `serve` only. Close a connection that has not finished its request headers in this time. `0` disables. |
@@ -209,10 +211,10 @@ tune them for your deployment.
    is rarely the binding one: 131072 full-precision floats are about 2.6 MB. Raise `REGAUDIT_FHE_MAX_BODY_BYTES`
    together with these limits if you need the full sizes, and raise the matching memory limit.
 
-   **Order of checks.** The body-size limit is enforced while the body is read, but a body within that limit is
-   read and parsed (strictly, on the event loop) *before* the structure limits and the concurrency gate can
-   refuse it. A large accepted body therefore still costs parse time and memory first; only a proxy in front can
-   refuse it earlier.
+   **Order of checks.** The body-size limit is enforced while the body is read, but a body within that limit is read
+   and parsed (strictly, on the event loop, after authentication unless `REGAUDIT_FHE_AUTH_BEFORE_BODY=0`) *before*
+   the structure limits and the concurrency gate can refuse it. A large accepted body therefore still costs parse
+   time and memory first; only a proxy in front can refuse it earlier.
    **In-flight body bytes.** The body limit applies per request; `REGAUDIT_FHE_MAX_INFLIGHT_BODY_BYTES` (default:
    the larger of 32 MiB and twice the body limit; it must be at least the body limit or the server refuses to
    start) caps the body bytes being read by all requests at once. A request that would pass it is answered
@@ -226,8 +228,7 @@ tune them for your deployment.
    `{"detail": "the request body was not received in time", "code": "BODY_TIMEOUT", "operation": ...}` and the
    bytes it held are released at once; before, it held them until `REGAUDIT_FHE_REQUEST_TIMEOUT_S` (30 s) and was
    then answered `504`. This is an inactivity deadline, not a minimum transfer rate: a client that sends one byte
-   every few seconds still holds its share of the budget until the request timeout, and a proxy in front should
-   enforce a body rate. A client that disconnects mid-body is ended quietly (no unhandled exception in the log).
+   every few seconds is cut off by the minimum body rate below, not by this deadline. A client that disconnects mid-body is ended quietly (no unhandled exception in the log).
    The budget is released on every exit path (success, refusal, deadline, disconnect, cancellation, timeout).
 
    **Compatibility of the 0.2.1 availability settings.** Disclosure for upgraders from 0.2.0:
@@ -241,24 +242,42 @@ tune them for your deployment.
      about 3100 array elements (the widest legal provenance result, `n_buckets` 1024); every v1 and v2 envelope of
      all six primitives was verified through a real socket.
    - Schema `422` details are truncated at 2048 characters.
-   The 0.1.1 limits and defaults are untouched; authentication before the body stays opt-in.
+   The 0.1.1 limits and defaults are untouched; authentication before the body was opt-in in 0.2.1 and is the default
+   since 0.3.0 (see "Authentication order" below).
 
-   **An idle timeout is not a minimum-rate policy.** A client that sends one byte every few seconds, or a chunk
-   every 9 s, stays connected until the request timeout and holds its share of the body budget for that long. A
-   reverse proxy in front of the server still has to enforce a minimum upload rate and its own body limits.
+   **Minimum body rate (`REGAUDIT_FHE_BODY_MIN_RATE`, `REGAUDIT_FHE_BODY_MIN_RATE_GRACE_S`).** Since 0.3.0 a body
+   also needs to keep up a minimum rate. It gets 20 seconds from when the server starts reading it. Every 500 bytes
+   received adds one second. A body that falls behind this deadline gets a `408` with `"code": "BODY_TOO_SLOW"` and
+   the share of the body budget it held is released at once. This is how Apache `mod_reqtimeout` works with
+   `body=20,MinRate=500`.
+
+   A client that sends one byte every few seconds is now cut off after about 20 s with `408` instead of holding its
+   request open until the request timeout and getting `504`. With the default 30 s request timeout this only saves
+   about 10 s, and it matters more when `REGAUDIT_FHE_REQUEST_TIMEOUT_S` is raised for long audits. A client that
+   keeps up 500 bytes per second from the start is never cut off by this rule, but the request timeout still bounds
+   the whole request. `REGAUDIT_FHE_BODY_MIN_RATE=0` turns it off. The deadline is measured on the event loop clock
+   like the idle timeout so a long event-loop stall counts against it as well. A reverse proxy in front should still
+   enforce its own body timeouts and limits.
 
    **The idle timeout measures wall-clock time on the event loop.** If the event loop is blocked for about as long as
    the timeout, a client that was still sending can get `408`. At the 10 s default that takes a stall of about 10 s;
    a much lower setting makes it more likely.
 
-   **Authentication order (`REGAUDIT_FHE_AUTH_BEFORE_BODY`).** By default `/v1/audit` still reads and strictly
-   parses the body *before* it checks the bearer token, so an unauthenticated 1 MiB body costs the event loop its
-   full parse time (measured on an Apple-silicon laptop, Python 3.13: about 25 ms for 1 MiB of floats, 65 ms of
-   ints, 100 ms of small objects; `/v1/verify` authenticates first and answers the same bodies in about 1 ms).
-   Setting it to `1` checks the token and scope first, so a refused caller costs no parse. The only requests whose
-   answer changes are those that are both malformed (or arrive while the body budget is exhausted) and
-   unauthenticated or unauthorised: `422`/`503` becomes `401`/`403`. Authorised callers see no difference.
-   It is off by default for that reason.
+   **Authentication order (`REGAUDIT_FHE_AUTH_BEFORE_BODY`).** Since 0.3.0 `/v1/audit` checks the bearer token and
+   scope first before it reads the body. `/v1/verify` has been doing this for a while. A refused caller does not cost
+   any reads or parses. However, in 0.2 the body was read and strictly parsed first so an unauthenticated 1 MiB body
+   took its full parse time on the event loop (measured on an Apple-silicon laptop with Python 3.13: about 25 ms for
+   1 MiB of floats, 65 ms for ints and 100 ms for small objects).
+
+   Only the answer to an unauthenticated or unauthorised caller changes and authorised callers see no difference. A
+   malformed body (`422`), a body over the limit sent without a `Content-Length` (`413`), a body that stalls (`408`),
+   and a body that arrives when the body budget is used up (`503`) now get `401` or `403`. A body with a
+   `Content-Length` over the limit still gets `413` since this check is made before the route. A refused client that is
+   still sending a large body can get a broken pipe on its write or a reset after the answer, because the server closes
+   the connection without reading the rest. In a test on a macOS loopback with 200 KB and 1 MB bodies the `401` could
+   still be read every time, so a client should read the answer even when its write fails.
+
+   Setting the variable to `0` brings back the 0.2 order. Any value other than `0` or `1` is refused at startup.
 
    **Verify bodies.** `/v1/verify` applies structure limits (`REGAUDIT_FHE_VERIFY_MAX_JSON_DEPTH`,
    `REGAUDIT_FHE_VERIFY_MAX_ELEMENTS`) to the parsed body before the strict envelope parse. They are separate from
@@ -361,11 +380,12 @@ embedding application that builds `ServerConfig` itself gets the same checks fro
 ### What the limits do not guarantee
 
 These are application-level limits. They do not prevent every denial-of-service scenario: bodies up to the body
-limit are still read and parsed before any gate can refuse them, connections and unauthenticated requests are not
-rate-limited by the application, and a running computation cannot be interrupted. `REGAUDIT_FHE_LIMIT_CONCURRENCY`
-is enforced by uvicorn itself and answers a plain-text `503` without `Retry-After` and without the JSON body shown
-above; only `SERVER_BUSY` (from the audit and verify gates) is a structured JSON refusal with `Retry-After`. Do not
-assume one error format across all overload refusals.
+limit from an authorised caller (from any caller with `REGAUDIT_FHE_AUTH_BEFORE_BODY=0`) are still read and parsed
+before any gate can refuse them, connections and unauthenticated requests are not rate-limited by the application,
+and a running computation cannot be interrupted. `REGAUDIT_FHE_LIMIT_CONCURRENCY` is enforced by uvicorn itself and
+answers a plain-text `503` without `Retry-After` and without the JSON body shown above; only `SERVER_BUSY` (from the
+audit and verify gates) is a structured JSON refusal with `Retry-After`. Do not assume one error format across all
+overload refusals.
 
 ### Reverse-proxy requirements
 
@@ -529,7 +549,7 @@ the deployment, not with this binary.
 
 Under `confidential`, `high-assurance`, and `secure-v1`, another local account must not be able to change which keys the verifier trusts. Therefore, the trust store file needs to be one that other accounts cannot change. The file needs to be a regular file with one name. It cannot be a symlink. It needs to be owned by the account running the verifier or by root. It cannot be writable by group or others. The directories on the way to it have the same rules as below. `0600`, `0640`, and `0644` are all fine. `trust add` writes `0644`. `0660` is refused due to the lack of a way to name a trusted group.
 
-Anything else is refused: `verify` exits 3 and the `revocation` commands exit 3 or 2 as they do for any unusable store. `serve` does not start. In the library, a `VerificationPolicy` raises a `PolicyError` for a store loaded from this file. `development` still loads it but nothing protects it. `verify`, `serve`, `trust list`, and `trust status` warn. All the results of `verify`, `serve`, and `VerificationPolicy` carry the reason `TRUST_STORE_STORAGE_UNSAFE`. The older `verify_envelope` and `verify_envelope_or_raise` have no profile and do not look at this at all. `trust add`, `trust retire`, and `trust revoke` refuse any file that another account could have changed and any directory where others can write. This happens in all profiles. Writing a new file would clear that and make it look reviewed. The rules for directories below apply to any directory on the way to the file. This also includes one that only a chain of symlinks goes through. `trust add` also refuses a file where others would be able to write it. It also refuses a symlink at the store path. However, `trust retire` and `trust revoke` will edit a file where the problem is just the mode. They keep the mode so a strict profile keeps refusing it. If a store has been in this place check what it holds before fixing the mode or directory. Fixing them would not undo a change that someone has already made. All edits keep the mode of the file. `replay migrate` refuses a file with a second name or write ACL, or in a directory where others can write. This is due to the same reason. It still migrates a file that is only wrong due to its mode. This file keeps its mode so a strict profile keeps refusing it. Check what the file holds before fixing the mode. `replay migrate` cannot know if the file was changed before you start. A symlink at the file's own path is refused even if the mount is read-only. Some container platforms mount files this way. A safe symlinked directory above it is fine. Use a plain single-file mount owned by the verifier's account or root in a directory where nobody else can write. This has not been tried in a real cluster and a group-writable volume would be refused.
+Anything else is refused: `verify` exits 3 and the `revocation` commands exit 3 or 2 as they do for any unusable store. `serve` does not start. In the library, a `VerificationPolicy` raises a `PolicyError` for a store loaded from this file. `development` still loads it but nothing protects it. `verify`, `serve`, `trust list`, and `trust status` warn. All the results of `verify`, `serve`, and `VerificationPolicy` carry the reason `TRUST_STORE_STORAGE_UNSAFE`. The older `verify_envelope` and `verify_envelope_or_raise` have no profile and do not look at this at all. `trust add`, `trust retire`, `trust revoke`, and `trust scope` refuse any file that another account could have changed and any directory where others can write. This happens in all profiles. Writing a new file would clear that and make it look reviewed. The rules for directories below apply to any directory on the way to the file. This also includes one that only a chain of symlinks goes through. `trust add` also refuses a file where others would be able to write it. It also refuses a symlink at the store path. However, `trust retire`, `trust revoke`, and `trust scope` will edit a file where the problem is just the mode. They keep the mode so a strict profile keeps refusing it. If a store has been in this place check what it holds before fixing the mode or directory. Fixing them would not undo a change that someone has already made. All edits keep the mode of the file. `replay migrate` refuses a file with a second name or write ACL, or in a directory where others can write. This is due to the same reason. It still migrates a file that is only wrong due to its mode. This file keeps its mode so a strict profile keeps refusing it. Check what the file holds before fixing the mode. `replay migrate` cannot know if the file was changed before you start. A symlink at the file's own path is refused even if the mount is read-only. Some container platforms mount files this way. A safe symlinked directory above it is fine. Use a plain single-file mount owned by the verifier's account or root in a directory where nobody else can write. This has not been tried in a real cluster and a group-writable volume would be refused.
 
 This is only about other unprivileged accounts. A process in the same account, an administrator, or someone restoring an older copy can still add a key. The verifier would not notice. A store built in memory with `TrustStore.from_dict` is your own code's responsibility and no file is checked for it. A store is only read once. A later change in the file would only reach a running server when it restarts.
 
@@ -543,7 +563,7 @@ Anything else is refused: `verify` will exit with code 3. `serve` will not start
 
 This would stop other unprivileged accounts and that is all it does. The records are not authenticated. A process running as the same account, an administrator, or someone restoring an older copy can still remove a record. The verifier would not know. A report it refused would then be able to be accepted again. A way to prevent this would be to have an independent store. This version does not have it.
 
-These are the limits of the checks. They apply to the trust store as well. Windows is refused in strict profiles due to the inability to establish the owner and permissions. Any ACL on macOS that allows any user except this account or root to change the file or a directory above it is refused. An ACL that cannot be read is also refused. An ACL entry that allows write in Linux shows in the group bits and is refused. This was tried with real user and group entries on files and directories in one container using overlayfs. Other filesystems have not been tried. Other Unix systems are refused like Windows. `trust add`, `trust retire`, `trust revoke`, and `replay migrate` still work on these systems without these checks. The owner and mode the client sees might be different than what the server enforces when using a network filesystem. The `flock`-style behaviour is also different. Therefore, this is not supported. A custom `ReplayCache` object is responsible for its own storage.
+These are the limits of the checks. They apply to the trust store as well. Windows is refused in strict profiles due to the inability to establish the owner and permissions. Any ACL on macOS that allows any user except this account or root to change the file or a directory above it is refused. An ACL that cannot be read is also refused. An ACL entry that allows write in Linux shows in the group bits and is refused. This was tried with real user and group entries on files and directories in one container using overlayfs. Other filesystems have not been tried. Other Unix systems are refused like Windows. `trust add`, `trust retire`, `trust revoke`, `trust scope`, and `replay migrate` still work on these systems without these checks. The owner and mode the client sees might be different than what the server enforces when using a network filesystem. The `flock`-style behaviour is also different. Therefore, this is not supported. A custom `ReplayCache` object is responsible for its own storage.
 
 ## Upgrading with an existing replay file
 

@@ -42,8 +42,8 @@ SECURITY_GATE_MODULES: dict[str, dict[str, object]] = {
         "min_tests": 5,
         "why": "report / envelope verification",
     },
-    "tests/test_report_v2.py": {"min_tests": 113, "why": "report / envelope verification"},
-    "tests/test_report_v2_vectors.py": {"min_tests": 38, "why": "report / envelope verification"},
+    "tests/test_report_v2.py": {"min_tests": 131, "why": "report / envelope verification"},
+    "tests/test_report_v2_vectors.py": {"min_tests": 41, "why": "report / envelope verification"},
     "tests/test_canonical_v2.py": {"min_tests": 25, "why": "report / envelope verification"},
     "tests/test_schema_v2.py": {"min_tests": 17, "why": "report / envelope verification"},
     "tests/test_schema_validation.py": {"min_tests": 27, "why": "report / envelope verification"},
@@ -70,13 +70,13 @@ SECURITY_GATE_MODULES: dict[str, dict[str, object]] = {
         "min_tests": 8,
         "why": "report / envelope verification",
     },
-    "tests/test_ai_run.py": {"min_tests": 40, "why": "report / envelope verification"},
-    "tests/test_evidence_policy.py": {"min_tests": 38, "why": "report / envelope verification"},
+    "tests/test_ai_run.py": {"min_tests": 44, "why": "report / envelope verification"},
+    "tests/test_evidence_policy.py": {"min_tests": 39, "why": "report / envelope verification"},
     "tests/test_ai_run_verification_cases.py": {
-        "min_tests": 39,
+        "min_tests": 44,
         "why": "report / envelope verification",
     },
-    "tests/test_ai_run_v2.py": {"min_tests": 119, "why": "report / envelope verification"},
+    "tests/test_ai_run_v2.py": {"min_tests": 139, "why": "report / envelope verification"},
     "tests/test_response_mode.py": {"min_tests": 14, "why": "report / envelope verification"},
     "tests/test_key_provider.py": {"min_tests": 5, "why": "report / envelope verification"},
     "tests/test_security_maintenance.py": {
@@ -96,7 +96,7 @@ SECURITY_GATE_MODULES: dict[str, dict[str, object]] = {
         "why": "parser and input limits",
     },
     "tests/test_defensive_patch_011.py": {"min_tests": 34, "why": "parser and input limits"},
-    "tests/test_server_body_limits.py": {"min_tests": 10, "why": "parser and input limits"},
+    "tests/test_server_body_limits.py": {"min_tests": 12, "why": "parser and input limits"},
     # CLI verdict and exit-code contract (real processes)
     "tests/test_cli_verify_exit_codes.py": {
         "min_tests": 47,
@@ -141,6 +141,18 @@ SECURITY_GATE_MODULES: dict[str, dict[str, object]] = {
     "tests/test_cli_audit_diagnostics.py": {
         "min_tests": 10,
         "why": "CLI verdict and exit-code contract",
+    },
+    "tests/test_cli_signing_key_passphrase.py": {
+        "min_tests": 40,
+        "why": "signing key custody: passphrase-encrypted PKCS#8 key for keygen and audit",
+    },
+    "tests/test_cli_ai_run_buyer.py": {
+        "min_tests": 60,
+        "why": "CLI verdict and exit-code contract: trust add --primitive and evaluate",
+    },
+    "tests/test_cli_trust_scope.py": {
+        "min_tests": 26,
+        "why": "trust-store lifecycle edit: trust scope (fingerprint, active keys only, atomic, as_of kept)",
     },
     "tests/test_phase3a_contract.py": {
         "min_tests": 55,
@@ -248,6 +260,17 @@ EXPECTED_SKIPS: list[dict[str, object]] = [
         "note": "Linux-only ACL test for trust add; runs on the Ubuntu CI entries, where a skip fails the gate",
     },
     {
+        "id": "linux-pipe-mode",
+        "kind": "platform",
+        "reason": "^a pipe is mode 0600 on Linux, 0660 on macOS$",
+        "nodeid": [
+            "tests/test_cli_signing_key_passphrase.py::test_a_passphrase_from_a_pipe_is_read"
+        ],
+        "when": {"platform_not": ["linux"]},
+        "gate_ok": True,
+        "note": "reading a passphrase from a pipe; runs on the Ubuntu CI entries, where a skip fails the gate",
+    },
+    {
         "id": "posix-only-tests",
         "kind": "platform",
         "reason": "^(POSIX permissions|flock and SIGKILL)$",
@@ -263,6 +286,7 @@ EXPECTED_SKIPS: list[dict[str, object]] = [
         "nodeid": [
             "tests/test_trust_add_storage.py::*",
             "tests/test_trust_lifecycle_qualification.py::*",
+            "tests/test_cli_signing_key_passphrase.py::*",
         ],
         "when": {"os_name_not": ["posix"]},
         "gate_ok": True,
@@ -272,7 +296,10 @@ EXPECTED_SKIPS: list[dict[str, object]] = [
         "id": "no-mkfifo",
         "kind": "platform",
         "reason": "^needs mkfifo$",
-        "nodeid": ["tests/test_trust_lifecycle_qualification.py::*"],
+        "nodeid": [
+            "tests/test_trust_lifecycle_qualification.py::*",
+            "tests/test_cli_signing_key_passphrase.py::*",
+        ],
         "when": {"absent_attr": ["mkfifo"]},
         "gate_ok": True,
         "note": "named pipes are not available on this platform",

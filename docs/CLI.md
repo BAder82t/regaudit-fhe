@@ -25,12 +25,53 @@ regaudit-fhe trust add --store trust_store.json --key-id acme-2026 --issuer acme
 regaudit-fhe verify -i report.json --trusted-keys trust_store.json
 ```
 
-`trust add` and `trust retire`/`trust revoke` exit **0** only when the store holds the change and it has been synced to disk,
+`trust add` and `trust retire`/`trust revoke`/`trust scope` exit **0** only when the store holds the change and it has been synced to disk,
 **2** when the change was refused or the write failed before the store was replaced (the old store is intact), and **3** when the
 store or its lock is unusable. Exit **3** with the message `NOT confirmed durable` is the one case where the change *is* in the
 store but a later sync failed: it is not a success. Run the same `trust add` again (an identical repeat is idempotent, replaces nothing and
 syncs again; the same `key_id` with a different key or issuer is still refused with exit 2) or `trust status` to see what the store holds. See
 [STORAGE_PLATFORM_NOTES.md](STORAGE_PLATFORM_NOTES.md#write-outcomes-and-recovery).
+
+## AI evaluation evidence (`ai_run`)
+
+```bash
+# Buyer, once: enrol the evaluation lab's key for ai_run only
+regaudit-fhe trust add --store trust_store.json --key-id lab-2026 --issuer example-eval-lab \
+  --public-key lab.pub --fingerprint <fingerprint from the lab> --primitive ai_run
+
+# Buyer, per report: verify it against the store, then apply your own policy file
+regaudit-fhe evaluate -i report.json --trusted-keys trust_store.json --policy policy.json
+```
+
+An `ai_run` report is a statement the issuer signs about one AI evaluation run. A trust store entry needs to have `ai_run` named for an `ai_run` report to be trusted. `--primitive` is used to name the primitive that the key is trusted for and more than one can be given. If it is not given, the entry covers the six audit primitives (but not `ai_run`) and if someone uses `verify` on an `ai_run` report it gives `PRIMITIVE_NOT_ALLOWED`. `trust add` never changes an enrolled entry. To change what primitives an enrolled key is trusted for use `trust scope --store STORE --key-id KEY --fingerprint FP --primitive ai_run`, or `--all-audit-primitives` to go back to the six audit primitives. The fingerprint needs to be the same as the enrolled key's. This is because adding a primitive would mean the key is trusted for more than it was. Only an active key can be changed. Like `trust retire` and `trust revoke` this is a local change in this verifier's file. It keeps a `.prev` backup and the file's mode. It does not move the store's `as_of`. `trust list` shows the primitives for a scoped entry.
+
+A policy file (`policy_version` 1, the format of `regaudit_fhe.evidence_policy`):
+
+```json
+{
+  "policy_version": 1,
+  "allowed_key_ids": ["lab-2026"],
+  "max_age_days": 30,
+  "subject_sha256": "<SHA-256 of the model file you received>",
+  "require": [
+    {"kind": "evaluation_metric", "metric": "accuracy", "comparison": ">=", "threshold": 0.95,
+     "unit": "fraction", "dataset_sha256": "<SHA-256 of the evaluation file>"}
+  ]
+}
+```
+
+`evaluate` verifies the report against the trust store and then applies the policy file. The policy can be used to limit the allowed issuers and key ids. It can also set a maximum age for the report in days. You can also add the model digest and set thresholds for metric claims. stdout is a JSON object containing `accepted`, reasons for any check that failed (one reason code for each one), and the SHA-256 of the report and the policy file as they were read. A report that verification refuses gives the single reason `NOT_TRUSTED`. Running `verify` on it gives the reason why.
+
+| Exit | Meaning |
+| ---- | ------- |
+| `0` | accepted: the report is trusted and every check of the policy holds |
+| `1` | well-formed report rejected: `NOT_TRUSTED`, `WRONG_PRIMITIVE` or a failed check of the policy (the JSON lists them) |
+| `2` | invalid input or usage: a malformed, unreadable or oversized report or policy file, an empty `--verifier-id`, `--replay-db` with replay mode `off`, `--replay-mode` without `--replay-db`, or a `confidential`/`high-assurance` profile without its required options |
+| `3` | the `--trusted-keys` file is unreadable, malformed or empty (or another account could change it, outside development), the `--replay-db` file is unusable, the replay store fails while verifying outside development, or verification is not possible |
+
+By default, the `evaluate` command verifies using the development profile without replay checking. The only age limit is then the policy's `max_age_days`. The options `--profile`, `--max-age-seconds`, `--replay-db` and `--replay-mode` work the same as in `verify` (see the table of options for `verify` below). With `--replay-mode record` the report is checked against the replay file before the policy is applied and recorded only if the decision is accepted. A report that the policy has rejected is not used up and can be presented again. With `check` or `record` a report that is already in the replay file gives `NOT_TRUSTED`, and stderr says it was a replay. `--verifier-id` is used to check the report's audience. If this is not added the audience is not checked in the development profile.
+
+An accepted decision means that a key in your trust store has signed a statement that meets your rules. It does not mean that the metric is true or that the model was tested. A lab can sign a false number with its own key and the policy will accept it. The only check on the number itself is running the evaluation again using your own copy of the model and the data.
 
 ### What `verify` says on stderr about the claims
 
@@ -56,8 +97,25 @@ Scripts that treated empty stderr on success as a signal need to read the exit c
 
 `--response-format v2` adds the same statements to stdout as `claim_assessment`. See [API.md](API.md).
 
+To encrypt the key use the `--passphrase-file FILE` or `--passphrase-env NAME` option when calling `keygen`. This
+writes the key as an encrypted PKCS#8 PEM using PBES2 with the PBKDF2-HMAC-SHA256 algorithm at 600,000 iterations and
+AES-256-CBC. OpenSSL can also be used to read this file. To sign using this key use the
+`--signing-key-passphrase-file FILE` or `--signing-key-passphrase-env NAME` option when calling `audit`.
+
+The passphrase is the whole file or variable with just one final line end removed. It needs to be UTF-8 text without a
+byte order mark. It cannot be empty and cannot be more than 1023 bytes. A file for the passphrase cannot give any
+access to group or others (mode 0600 for example), the same as the key. There is no option to take the passphrase in
+the command line since other accounts can view the command line in the process list. A variable is passed on to all
+programs the shell starts so use the file where you can.
+
+`audit` exits 2 if an encrypted key is given without a passphrase or if the passphrase is wrong. It also exits 2 if a
+passphrase is given for an unencrypted key. There is no command in the CLI that allows us to encrypt an existing key.
+The encryption only protects a copied key file as well as the passphrase does. Any person with the file and the
+correct passphrase can sign as the issuer. The experimental `revocation` commands are still only able to load
+unencrypted keys.
+
 Without the `--signing-key` options, `regaudit-fhe audit` still emits `report.v1` signed by
-an ephemeral key, which can only ever verify as `SELF_SIGNED_ONLY`. The CLI key file is an
+an ephemeral key, which can only ever verify as `SELF_SIGNED_ONLY`. Without a passphrase the CLI key file is an
 unencrypted PEM for evaluation; for production use a KMS/HSM-backed signer through the
 library. Whoever can read that file can sign as the issuer: keep it mode 0600 (the CLI refuses a group- or other-readable
 file), off shared or synced folders, and treat `trust add` as enrolment only; it is not a key-lifecycle or revocation system

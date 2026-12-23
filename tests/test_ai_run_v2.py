@@ -3,7 +3,7 @@
 Covers the format rules of docs/predicates/ai-run/v2/README.md, the committed vectors (frozen bytes, golden
 constants duplicated here on purpose, an independent PAE and signature check), and every verification step the
 statement goes through: trust store, identity binding, key lifecycle, timestamps, audience, age and replay, plus
-``verify_trusted`` and the buyer's ``evaluate_evidence``. Synthetic keys and values only.
+``verify_trusted``, the buyer's ``evaluate_evidence`` and the command line. Synthetic keys and values only.
 """
 
 from __future__ import annotations
@@ -24,6 +24,9 @@ import pytest
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_pem_public_key
 
 import regaudit_fhe as rf
+import regaudit_fhe._revocation_gate as gate
+from regaudit_fhe._keys import spki_fingerprint
+from regaudit_fhe._revocation_state import FileStateStore
 from regaudit_fhe.ai_run import ai_run_envelope
 from regaudit_fhe.ai_run_v2 import (
     PAYLOAD_TYPE,
@@ -34,12 +37,14 @@ from regaudit_fhe.ai_run_v2 import (
     validate_statement,
 )
 from regaudit_fhe.canonical import CanonicalError, canonical_bytes
+from regaudit_fhe.cli import main
 from regaudit_fhe.evidence_policy import evaluate_evidence, parse_policy
 from regaudit_fhe.replay import SqliteReplayCache
 from regaudit_fhe.report_v2 import EnvelopeFormatError
 from regaudit_fhe.trust import TrustStore
 from regaudit_fhe.trusted import TrustVerdict, verify_trusted
 from regaudit_fhe.verification import (
+    PolicyError,
     TimestampEvidence,
     VerificationPolicy,
     VerificationUnavailable,
@@ -807,7 +812,7 @@ def test_the_buyer_policy_matches_subject_and_dataset_digests():
     ).reasons == ("SUBJECT_MISMATCH",)
 
 
-def _v1_report(signer: rf.Signer, value: float) -> Any:
+def _v1_report(signer: rf.Signer, value: float, **kw: Any) -> Any:
     return ai_run_envelope(
         signer=signer,
         deployment_id="lab-prod",
@@ -824,6 +829,7 @@ def _v1_report(signer: rf.Signer, value: float) -> Any:
             }
         ],
         issued_at=ISSUED,
+        **kw,
     )
 
 
@@ -871,3 +877,314 @@ def test_the_buyer_policy_refuses_what_verification_refuses():
         _stmt(_signer()), _store(signer), POLICY, verification_policy=_vp(), now=NOW
     )
     assert decision.reasons == ("NOT_TRUSTED",)
+
+
+# --- replay: a report the buyer's policy rejects is not used up -------------------------
+
+
+def _recording(tmp_path: Path, signer: rf.Signer, **kw: Any) -> VerificationPolicy:
+    return _vp(
+        trust_store=_store(signer),
+        replay_mode="record",
+        replay_cache=SqliteReplayCache(tmp_path / "replay.sqlite"),
+        max_age=timedelta(days=30),
+        **kw,
+    )
+
+
+def _stricter() -> Any:
+    rule = {"kind": "evaluation_metric", "metric": "accuracy", "comparison": ">="}
+    return parse_policy({"policy_version": 1, "require": [{**rule, "threshold": 0.99}]})
+
+
+@pytest.mark.parametrize("form", ["object", "text"])
+def test_a_v2_statement_the_policy_rejects_is_not_recorded(tmp_path, form):
+    signer = _signer()
+    recording = _recording(tmp_path, signer)
+    env = _stmt(signer)
+    report: Any = env if form == "object" else env.to_json()
+
+    def decide(policy: Any) -> Any:
+        return evaluate_evidence(
+            report, _store(signer), policy, verification_policy=recording, now=NOW
+        )
+
+    for _ in range(2):
+        rejected = decide(_stricter())
+        assert rejected.reasons == ("RULE_0_THRESHOLD_NOT_MET",)
+        assert rejected.verification.result.consumption == "CHECKED_NOT_CONSUMED"
+    accepted = decide(POLICY)
+    assert accepted.accepted and accepted.verification.result.consumption == "RECORDED_LOCAL"
+    again = decide(POLICY)
+    assert again.reasons == ("NOT_TRUSTED",)
+    assert "REPLAY_DETECTED" in again.verification.reasons
+
+
+def test_a_v2_statement_recorded_during_the_decision_is_refused(tmp_path, monkeypatch):
+    """Another verifier records the statement between the two verifications: it is accepted once, not twice."""
+    import regaudit_fhe.evidence_policy as ep
+
+    signer = _signer()
+    recording = _recording(tmp_path, signer)
+    env = _stmt(signer)
+    real = ep.verify_trusted
+    calls: list[str] = []
+
+    def racing(report: Any, store: TrustStore, *, policy: Any) -> Any:
+        calls.append(policy.replay_mode)
+        verdict = real(report, store, policy=policy)
+        if len(calls) == 1:
+            assert verify(env, recording).accepted
+        return verdict
+
+    monkeypatch.setattr(ep, "verify_trusted", racing)
+    decision = evaluate_evidence(
+        env, _store(signer), POLICY, verification_policy=recording, now=NOW
+    )
+    assert calls == ["check", "record"]
+    assert decision.reasons == ("NOT_TRUSTED",)
+    assert "REPLAY_DETECTED" in decision.verification.reasons
+
+
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_a_changing_object_is_read_once_when_replays_are_recorded(tmp_path, version):
+    signer = _signer()
+    make: Any = _v1_report if version == "v1" else (lambda s, value: _stmt(s, value=value))
+    honest, other = make(signer, 0.93), make(signer, 0.5)
+    reads: list[int] = []
+
+    class Flipping(type(honest)):
+        def to_dict(self) -> dict[str, Any]:
+            reads.append(1)
+            document: dict[str, Any] = (honest if len(reads) == 1 else other).to_dict()
+            return document
+
+    fields = {f.name: getattr(honest, f.name) for f in dataclasses.fields(honest) if f.init}
+    recording = _recording(tmp_path, signer)
+    assert evaluate_evidence(
+        Flipping(**fields), _store(signer), POLICY, verification_policy=recording, now=NOW
+    ).accepted
+    assert len(reads) == 1
+    # What was recorded is the report the policy judged.
+    assert verify(honest, recording).blocking_reasons == ("REPLAY_DETECTED",)
+    assert verify(other, recording).accepted
+
+
+@pytest.mark.parametrize("through", ["verify", "evaluate_evidence"])
+@pytest.mark.parametrize("order", [("v1", "v2"), ("v2", "v1")])
+def test_v1_and_v2_with_one_key_and_run_id_count_as_one_report(tmp_path, order, through):
+    signer = _signer()
+    run_id = str(uuid.uuid4())
+    recording = _recording(tmp_path, signer)
+    reports: dict[str, Any] = {
+        "v1": _v1_report(signer, 0.93, audit_run_id=run_id),
+        "v2": _stmt(signer, audit_run_id=run_id),
+    }
+
+    def reasons(report: Any) -> tuple[str, ...]:
+        if through == "verify":
+            return verify(report, recording).blocking_reasons
+        decision = evaluate_evidence(
+            report, _store(signer), POLICY, verification_policy=recording, now=NOW
+        )
+        assert decision.verification is not None
+        return () if decision.accepted else decision.verification.reasons
+
+    first, second = (reports[v] for v in order)
+    assert reasons(first) == ()
+    assert reasons(second) == ("REPLAY_DETECTED",)
+    # Another run id is another report, in either format.
+    assert reasons(_stmt(signer)) == ()
+    assert reasons(_v1_report(signer, 0.93)) == ()
+
+
+# --- the command line ------------------------------------------------------------------
+
+
+def _cli(capsys: Any, *argv: str) -> tuple[int, str, str]:
+    code = main(list(argv))
+    out, err = capsys.readouterr()
+    return code, out, err
+
+
+class _Buyer:
+    """An issuer's v2 statement, its public key, and the buyer's store and policy files."""
+
+    def __init__(self, folder: Path, signer: rf.Signer) -> None:
+        self.dir = folder
+        self.signer = signer
+        self.fingerprint = spki_fingerprint(signer.public_key_pem())
+        self.store = str(folder / "store.json")
+        self.public_key = self.write("lab.pub", signer.public_key_pem())
+        self.report = self.write("report.json", self.statement())
+        self.policy = self.write("policy.json", json.dumps(self.rules(0.9)))
+
+    def write(self, name: str, text: str) -> str:
+        (self.dir / name).write_text(text)
+        return str(self.dir / name)
+
+    def statement(self, **kw: Any) -> str:
+        kw.setdefault("issued_at", datetime.now(UTC) - timedelta(minutes=1))
+        return _stmt(self.signer, **kw).to_json()
+
+    @staticmethod
+    def rules(threshold: float) -> dict[str, Any]:
+        return {
+            "policy_version": 1,
+            "allowed_key_ids": ["lab-1"],
+            "max_age_days": 30,
+            "subject_sha256": "a" * 64,
+            "require": [
+                {
+                    "kind": "evaluation_metric",
+                    "metric": "accuracy",
+                    "comparison": ">=",
+                    "threshold": threshold,
+                    "unit": "fraction",
+                    "dataset_sha256": "b" * 64,
+                }
+            ],
+        }
+
+    def enrol(self, capsys: Any, *extra: str) -> None:
+        code, _, err = _cli(
+            capsys, "trust", "add", "--store", self.store, "--key-id", "lab-1", "--issuer", "eval-lab",
+            "--public-key", self.public_key, "--fingerprint", self.fingerprint, *extra,
+        )  # fmt: skip
+        assert code == 0, err
+
+    def evaluate(self, capsys: Any, *extra: str, **files: str) -> tuple[int, str, str]:
+        return _cli(
+            capsys, "evaluate", "-i", files.get("report", self.report), "--trusted-keys", self.store,
+            "--policy", files.get("policy", self.policy), *extra,
+        )  # fmt: skip
+
+    def verify(self, capsys: Any, *extra: str) -> tuple[int, str, str]:
+        return _cli(capsys, "verify", "-i", self.report, "--trusted-keys", self.store, *extra)
+
+
+@pytest.fixture
+def buyer(tmp_path: Path) -> _Buyer:
+    return _Buyer(tmp_path, _signer())
+
+
+def test_cli_evaluate_accepts_and_rejects_a_v2_statement(capsys, buyer):
+    buyer.enrol(capsys, "--primitive", "ai_run")
+    code, out, err = buyer.evaluate(capsys)
+    assert code == 0, err
+    decision = json.loads(out)
+    assert decision["accepted"] is True and decision["reasons"] == []
+    assert decision["report_sha256"] == hashlib.sha256(Path(buyer.report).read_bytes()).hexdigest()
+    low = buyer.write("low.json", buyer.statement(value=0.5))
+    code, out, _ = buyer.evaluate(capsys, report=low)
+    assert code == 1 and json.loads(out)["reasons"] == ["RULE_0_THRESHOLD_NOT_MET"]
+
+
+def test_cli_evaluate_records_a_v2_statement_only_when_it_accepts_it(capsys, buyer):
+    buyer.enrol(capsys, "--primitive", "ai_run")
+    strict = buyer.write("strict.json", json.dumps(buyer.rules(0.99)))
+    record = (
+        "--profile", "confidential", "--max-age-seconds", "3600",
+        "--replay-db", str(buyer.dir / "replay.db"), "--replay-mode", "record",
+    )  # fmt: skip
+    code, out, _ = buyer.evaluate(capsys, *record, policy=strict)
+    assert code == 1 and json.loads(out)["reasons"] == ["RULE_0_THRESHOLD_NOT_MET"]
+    code, _, err = buyer.evaluate(capsys, *record)
+    assert code == 0, err
+    code, out, err = buyer.evaluate(capsys, *record)
+    assert code == 1 and json.loads(out)["reasons"] == ["NOT_TRUSTED"]
+    assert "already recorded in --replay-db" in err
+
+
+def test_cli_evaluate_refuses_a_malformed_v2_statement_with_exit_2(capsys, buyer):
+    buyer.enrol(capsys, "--primitive", "ai_run")
+    bad = buyer.write("bad.json", json.dumps(_mutate_statement(_pred(note="x"))))
+    code, out, err = buyer.evaluate(capsys, report=bad)
+    assert code == 2 and out == "" and "malformed report" in err
+
+
+def test_cli_evaluate_refuses_an_edited_v2_statement(capsys, buyer):
+    buyer.enrol(capsys, "--primitive", "ai_run")
+    document = json.loads(Path(buyer.report).read_text())
+    payload = base64.b64decode(document["payload"])
+    assert b"0.93" in payload
+    document["payload"] = base64.b64encode(payload.replace(b"0.93", b"0.99")).decode()
+    edited = buyer.write("edited.json", json.dumps(document))
+    code, out, _ = buyer.evaluate(capsys, report=edited)
+    assert code == 1 and json.loads(out)["reasons"] == ["NOT_TRUSTED"]
+
+
+def test_cli_trust_scope_decides_whether_a_v2_statement_is_trusted(capsys, buyer):
+    buyer.enrol(capsys)  # the six audit primitives, not ai_run
+    code, out, err = buyer.verify(capsys)
+    assert code == 1 and json.loads(out)["reason"] == "PRIMITIVE_NOT_ALLOWED"
+    assert "trust scope" in err
+    assert buyer.evaluate(capsys)[0] == 1
+
+    def scope(*option: str) -> None:
+        code, _, err = _cli(
+            capsys, "trust", "scope", "--store", buyer.store, "--key-id", "lab-1",
+            "--fingerprint", buyer.fingerprint, *option,
+        )  # fmt: skip
+        assert code == 0, err
+
+    scope("--primitive", "ai_run")
+    code, out, err = buyer.verify(capsys)
+    assert code == 0, err
+    assert json.loads(out)["trust_status"] == "TRUSTED"
+    assert buyer.evaluate(capsys)[0] == 0
+    scope("--all-audit-primitives")
+    code, out, _ = buyer.verify(capsys)
+    assert code == 1 and json.loads(out)["reason"] == "PRIMITIVE_NOT_ALLOWED"
+    assert buyer.evaluate(capsys)[0] == 1
+
+
+@pytest.mark.parametrize("extra", [(), ("--allow-self-signed",)])
+def test_cli_verify_of_a_v2_statement_needs_a_trust_store(capsys, buyer, extra):
+    code, out, err = _cli(capsys, "verify", "-i", buyer.report, *extra)
+    assert code == 2 and out == ""
+    assert "carries no key" in err and "--trusted-keys" in err
+
+
+def test_cli_verify_shows_the_versioned_answer_for_a_v2_statement(capsys, buyer):
+    buyer.enrol(capsys, "--primitive", "ai_run")
+    code, out, err = buyer.verify(capsys, "--response-format", "v2")
+    assert code == 0, err
+    assert "Encrypted execution not established." in out
+
+
+@pytest.mark.parametrize("mode", ["advisory", "required"])
+def test_the_revocation_gate_refuses_a_v2_statement(tmp_path, mode):
+    """It has not been designed for this format, so it says so instead of failing on a missing field."""
+    signer = _signer()
+    ctx = gate.RevocationContext(mode, FileStateStore(str(tmp_path / "state")), {})
+    with pytest.raises(PolicyError, match="ai_run v2"):
+        gate.verify_with_revocation(_stmt(signer), _vp(trust_store=_store(signer)), ctx)
+
+
+def test_a_passphrase_encrypted_key_signs_a_v2_statement(capsys, tmp_path):
+    secret = tmp_path / "passphrase"
+    secret.write_text("correct horse battery staple 7")
+    secret.chmod(0o600)
+    key = tmp_path / "lab.key"
+    code, _, err = _cli(
+        capsys, "keygen", "--key-id", "lab-1", "--issuer", "eval-lab", "--private-key", str(key),
+        "--public-key", str(tmp_path / "new.pub"), "--passphrase-file", str(secret),
+    )  # fmt: skip
+    assert code == 0, err
+    pem = key.read_bytes()
+    assert b"ENCRYPTED PRIVATE KEY" in pem
+    for password in (None, b"wrong"):  # no statement without the passphrase
+        with pytest.raises((TypeError, ValueError)):
+            rf.Signer.from_pem(
+                issuer="eval-lab", key_id="lab-1", private_pem=pem, password=password
+            )
+    signer = rf.Signer.from_pem(
+        issuer="eval-lab", key_id="lab-1", private_pem=pem, password=secret.read_bytes()
+    )
+    assert signer.public_key_pem() == (tmp_path / "new.pub").read_text()
+    lab = _Buyer(tmp_path, signer)
+    lab.enrol(capsys, "--primitive", "ai_run")
+    code, out, err = lab.evaluate(capsys)
+    assert code == 0, err
+    assert json.loads(out)["accepted"] is True

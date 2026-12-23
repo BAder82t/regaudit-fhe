@@ -76,15 +76,41 @@ def test_an_oversized_chunked_body_is_cut_off_early_on_the_audit_route():
     assert b"exceeds limit" in body
 
 
-def test_an_oversized_chunked_body_is_refused_before_authentication():
-    cfg = ServerConfig(
+def _authed_cfg(**overrides):
+    base = dict(
         api_keys={"tok": frozenset({"audit:run"})}, dev_mode=False, max_body_bytes=LIMIT, rate_limit_per_min=10000,
         request_timeout_s=30.0, cors_origins=(),
     )  # fmt: skip
+    base.update(overrides)
+    return ServerConfig(**base)
+
+
+def test_an_oversized_chunked_body_is_refused_before_authentication():
+    # With auth_before_body off (the 0.2 order) the body is read before the caller is checked.
+    cfg = _authed_cfg(auth_before_body=False)
     status, _, pulled = run(
         _call(build_app(config=cfg), "/v1/audit/fairness", [b"x" * (256 * 1024)] * 64)
     )
     assert status == 413 and pulled <= 6  # not 401 after consuming it all, not 422 after parsing it
+
+
+def test_by_default_an_unauthenticated_oversized_chunked_body_is_not_read():
+    status, _, pulled = run(
+        _call(build_app(config=_authed_cfg()), "/v1/audit/fairness", [b"x" * (256 * 1024)] * 64)
+    )
+    assert status == 401 and pulled == 0
+
+
+def test_by_default_an_authenticated_oversized_chunked_body_is_still_refused_early():
+    status, _, pulled = run(
+        _call(
+            build_app(config=_authed_cfg()),
+            "/v1/audit/fairness",
+            [b"x" * (256 * 1024)] * 64,
+            headers=[(b"authorization", b"Bearer tok")],
+        )
+    )
+    assert status == 413 and pulled <= 6  # not 422 after parsing it
 
 
 def test_an_oversized_content_length_is_refused_without_reading_the_body():

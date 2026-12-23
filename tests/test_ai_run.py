@@ -203,3 +203,51 @@ def test_existing_primitives_are_unchanged():
 
     assert "ai_run" not in PRIMITIVES
     assert len(PRIMITIVES) == 6
+
+
+# A trailing newline is not part of a digest (Python's ``$`` matches before a final "\n").
+
+
+@pytest.mark.parametrize("where", ["subject", "inputs"])
+def test_the_builder_refuses_a_digest_with_a_trailing_newline(where):
+    over = (
+        {"subject": {"name": "model-x", "sha256": MODEL + "\n"}}
+        if where == "subject"
+        else {"inputs": [{"role": "evaluation_dataset", "name": "holdout", "sha256": DATA + "\n"}]}
+    )
+    with pytest.raises(EnvelopeFormatError):
+        _env(**over)
+
+
+@pytest.mark.parametrize("where", ["subject", "inputs"])
+def test_a_signed_ai_run_digest_with_a_trailing_newline_is_never_trusted(where):
+    import base64
+
+    from regaudit_fhe.canonical import canonical_bytes
+    from regaudit_fhe.report_v2 import SIGN_DOMAIN
+    from regaudit_fhe.reports import sha256_hex
+    from regaudit_fhe.trusted import verify_trusted
+
+    s = _signer()
+    body = copy.deepcopy(_env(s).signed_body())
+    if where == "subject":
+        body["result"]["subject"]["sha256"] += "\n"
+    else:
+        body["result"]["inputs"][0]["sha256"] += "\n"
+    signing_input = SIGN_DOMAIN + canonical_bytes(body)
+    text = json.dumps(
+        {
+            **body,
+            "receipt": {
+                "sha256": sha256_hex(signing_input),
+                "signature_alg": "Ed25519",
+                "signature_b64": base64.b64encode(s.sign(signing_input)).decode("ascii"),
+                "public_key_pem": s.public_key_pem(),
+            },
+        }
+    )
+    with pytest.raises(EnvelopeFormatError):
+        parse_envelope_strict(text)
+    verdict = verify_trusted(text, _store(s, primitives=["ai_run"]))
+    assert not verdict.trusted
+    assert verdict.reasons == ("MALFORMED_REPORT",)
