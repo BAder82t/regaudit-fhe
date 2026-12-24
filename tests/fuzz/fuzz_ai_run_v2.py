@@ -512,17 +512,17 @@ class Fuzzer:
         decision = evaluate_evidence(
             data, self.store, self.buyer, verification_policy=self.policies[1], now=GEN.NOW
         )
-        trusted = [v.trusted for v in verdicts]
+        answers = [v.trusted for v in verdicts]
         self.counts[
-            f"{case.kind}: {'trusted' if all(trusted) else 'refused' if parsed else 'malformed'}"
+            f"{case.kind}: {'trusted' if all(answers) else 'refused' if parsed else 'malformed'}"
         ] += 1
-        if len(set(trusted)) != 1:
-            return f"the profiles disagree: {trusted}"
+        if len(set(answers)) != 1:
+            return f"the profiles disagree: {answers}"
         if any(v.trusted for v in verdicts) and not parsed:
             return "trusted but not parsed"
-        if decision.accepted and not trusted[1]:
+        if decision.accepted and not answers[1]:
             return "the buyer's policy accepted a report that is not trusted"
-        if trusted[0]:
+        if answers[0]:
             for verdict in verdicts:
                 problem = self.check_trusted(data, ledger, verdict.result, decision.accepted)
                 if problem is not None:

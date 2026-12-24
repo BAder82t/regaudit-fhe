@@ -1258,7 +1258,19 @@ def test_the_number_of_timestamps_is_limited_when_parsed_and_when_verified(dev):
 # --- what an error says ---------------------------------------------------------------------------------
 
 HOSTILE = "\x1b[2J\x1b]0;owned\x07\r\nTRUSTED\u202e\x9b31m\u2028"
-_UNSAFE = re.compile("[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]")
+# Control characters except the newline, line separators, and the marks that change the text direction.
+_UNSAFE = frozenset(
+    map(
+        chr,
+        [
+            *range(0x0A),
+            *range(0x0B, 0x20),
+            *range(0x7F, 0xA0),
+            *range(0x2028, 0x202F),
+            *range(0x2066, 0x206A),
+        ],
+    )
+)
 
 
 def _hostile_documents(world: World) -> dict[str, str]:
@@ -1312,7 +1324,7 @@ def test_untrusted_text_is_escaped_in_errors_and_on_the_terminal(dev, capsys, na
     text = documents[name]
     verdict = dev.trusted(text)
     assert not verdict.trusted
-    assert not _UNSAFE.search(verdict.detail) and "\n" not in verdict.detail
+    assert _UNSAFE.isdisjoint(verdict.detail) and "\n" not in verdict.detail
 
     def write(filename: str, content: str) -> str:
         (dev.folder / filename).write_text(content, encoding="utf-8")
@@ -1340,7 +1352,7 @@ def test_untrusted_text_is_escaped_in_errors_and_on_the_terminal(dev, capsys, na
         out, err = capsys.readouterr()
         # This store entry does not restrict deployments, so any deployment name is accepted, and shown.
         assert (code == 0) is (name == "deployment")
-        assert not _UNSAFE.search(out + err)
+        assert _UNSAFE.isdisjoint(out + err)
         assert not any(line.startswith("TRUSTED") for line in (out + err).splitlines())
 
 

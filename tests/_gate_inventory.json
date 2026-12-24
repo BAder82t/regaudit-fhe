@@ -331,7 +331,7 @@
     "test_the_unsigned_keyid_neither_admits_nor_refuses": "0ae01403e3c0e74eebb4ed34ea3bf630879639ae39d397b5c1b014323289a728",
     "test_timestamp_entries_are_checked_when_parsed_and_when_verified": "e3e3eb5b23ecd3f5b15bce16b389279c4764fb9ad2f2a722721526b99191fcac",
     "test_two_signatures_are_refused_even_if_one_is_valid": "c048b447f25e5ff7dd45f683817489180ebbf619b42d0b7dec346692dec878d1",
-    "test_untrusted_text_is_escaped_in_errors_and_on_the_terminal": "1ef10b704e2db48d15838bddec100db6c5f8b3801f33592aaf3000d3ceca5785",
+    "test_untrusted_text_is_escaped_in_errors_and_on_the_terminal": "42909ce3bc19aab794c1bd772813a8ae7d59745ca2eb03f2816d1b1ff5557c00",
     "test_url_safe_base64_has_one_spelling_too": "2a5aeff855b78dc97e6be50b675c4d3812a797c7be97ef501367da01ee84fa70",
     "test_url_safe_base64_is_read_and_is_the_same_report": "55be8d1ffff97ebad2adaf8d7bea433e6b1fc8ce209cf3fb8dcf63f72856d51c"
    },
