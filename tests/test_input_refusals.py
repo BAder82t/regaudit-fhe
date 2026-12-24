@@ -1,0 +1,365 @@
+"""Inputs that must be refused plainly: contradicting units, 24:00:00, unreadable objects, huge names, shared lists.
+
+Each case is run for the report formats it applies to. Synthetic keys and values only.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import time
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+import pytest
+
+import regaudit_fhe as rf
+from regaudit_fhe import _time as rfc3339
+from regaudit_fhe._messages import MAX_MESSAGE, shorten
+from regaudit_fhe.ai_run import ai_run_envelope
+from regaudit_fhe.ai_run_v2 import AiRunStatementV2, ai_run_statement_v2, parse_ai_run_v2
+from regaudit_fhe.canonical import MAX_INPUT_BYTES, CanonicalError, loads_strict
+from regaudit_fhe.evidence_policy import PolicyFormatError, evaluate_evidence, parse_policy
+from regaudit_fhe.replay import SqliteReplayCache
+from regaudit_fhe.report_v2 import AuditEnvelopeV2, EnvelopeFormatError, parse_envelope_strict
+from regaudit_fhe.reports import AuditEnvelope
+from regaudit_fhe.trust import TrustStore
+from regaudit_fhe.trusted import verify_trusted
+from regaudit_fhe.verification import VerificationPolicy, verify
+
+ISSUED = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+NOW = ISSUED + timedelta(days=1)
+MODEL, DATA, OTHER = "a" * 64, "b" * 64, "c" * 64
+FORMATS = ("v1", "v2")
+
+
+@pytest.fixture(scope="module")
+def signer() -> rf.Signer:
+    return rf.Signer.generate(issuer="eval-lab", key_id="lab-1")
+
+
+@pytest.fixture(scope="module")
+def store(signer: rf.Signer) -> TrustStore:
+    entry = {
+        "issuer": signer.issuer,
+        "public_key_pem": signer.public_key_pem(),
+        "status": "active",
+        "primitives": ["ai_run"],
+    }
+    return TrustStore.from_dict({"entries": {signer.key_id: entry}})
+
+
+def _claim(
+    value: float, unit: str, dataset: str | None, metric: str = "accuracy"
+) -> dict[str, Any]:
+    claim = {
+        "kind": "evaluation_metric",
+        "metric": metric,
+        "value": value,
+        "unit": unit,
+        "method": "top-1, one run",
+    }
+    return claim if dataset is None else {**claim, "dataset": dataset}
+
+
+def _report(
+    fmt: str, signer: rf.Signer, claims: list[dict[str, Any]], inputs: dict[str, str]
+) -> AuditEnvelopeV2 | AiRunStatementV2:
+    common: dict[str, Any] = {
+        "signer": signer,
+        "deployment_id": "lab-prod",
+        "issued_at": ISSUED,
+        "claims": claims,
+    }
+    if fmt == "v1":
+        return ai_run_envelope(
+            subject={"name": "model-x", "sha256": MODEL},
+            inputs=[
+                {"role": "evaluation_dataset", "name": n, "sha256": d} for n, d in inputs.items()
+            ],
+            **common,
+        )
+    return ai_run_statement_v2(
+        subject={"name": "model-x", "digest": {"sha256": MODEL}},
+        inputs=[
+            {"role": "evaluation_dataset", "resource": {"name": n, "digest": {"sha256": d}}}
+            for n, d in inputs.items()
+        ],
+        **common,
+    )
+
+
+def _good(fmt: str, signer: rf.Signer) -> AuditEnvelopeV2 | AiRunStatementV2:
+    return _report(fmt, signer, [_claim(0.93, "fraction", "holdout")], {"holdout": DATA})
+
+
+def _decide(report: Any, store: TrustStore, **rule: Any) -> tuple[str, ...]:
+    base = {
+        "kind": "evaluation_metric",
+        "metric": "accuracy",
+        "comparison": ">=",
+        "threshold": 0.9,
+    }
+    policy = parse_policy({"policy_version": 1, "require": [{**base, **rule}]})
+    decision = evaluate_evidence(report, store, policy, now=NOW)
+    assert decision.accepted is (decision.reasons == ())
+    return decision.reasons
+
+
+# --- a rule's unit --------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+def test_a_claim_in_another_unit_on_the_same_data_is_not_ignored(fmt, signer, store):
+    """One file listed under two names, with 0.93 fraction for one and 10 percent for the other."""
+    claims = [_claim(0.93, "fraction", "holdout"), _claim(10, "percent", "again")]
+    for ordered in (claims, claims[::-1]):
+        report = _report(fmt, signer, ordered, {"holdout": DATA, "again": DATA})
+        reasons = _decide(report, store, unit="fraction", dataset_sha256=DATA)
+        assert reasons == ("RULE_0_UNIT_MISMATCH",)
+        assert _decide(report, store, unit="fraction") == ("RULE_0_UNIT_MISMATCH",)
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+def test_only_claims_the_rule_is_about_must_use_its_unit(fmt, signer, store):
+    """Another dataset (when the rule names one) and another metric may use any unit."""
+    claims = [
+        _claim(0.93, "fraction", "holdout"),
+        _claim(10, "percent", "elsewhere"),
+        _claim(12, "ms", "holdout", metric="latency"),
+    ]
+    report = _report(fmt, signer, claims, {"holdout": DATA, "elsewhere": OTHER})
+    assert _decide(report, store, unit="fraction", dataset_sha256=DATA) == ()
+    assert _decide(report, store, unit="fraction") == ("RULE_0_UNIT_MISMATCH",)
+
+
+# --- 24:00:00 -------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("rest", ["Z", "z", "+00:00", "+14:00", ".0Z", ".000000Z"])
+def test_hour_24_is_refused_on_every_python_version(rest):
+    """Python 3.14 reads it as midnight of the next day; earlier versions refuse it."""
+    with pytest.raises(ValueError, match="not an RFC 3339 timestamp"):
+        rfc3339.parse_rfc3339("2026-12-01T24:00:00" + rest)
+    assert rfc3339.parse_rfc3339("2026-12-01T23:59:59" + rest).hour == 23
+
+
+def test_hour_24_never_reaches_the_standard_library(monkeypatch):
+    """The refusal must not depend on what this Python version's parser accepts."""
+
+    class Lenient(datetime):
+        @classmethod
+        def fromisoformat(cls, text: str) -> datetime:  # type: ignore[override]
+            return ISSUED
+
+    monkeypatch.setattr(rfc3339, "datetime", Lenient)
+    assert rfc3339.parse_rfc3339("2026-12-01T00:00:00Z") == ISSUED
+    with pytest.raises(ValueError):
+        rfc3339.parse_rfc3339("2026-12-01T24:00:00Z")
+
+
+# --- objects that cannot be read ------------------------------------------------------------------------
+
+
+BUYER = parse_policy(
+    {
+        "policy_version": 1,
+        "require": [
+            {"kind": "evaluation_metric", "metric": "accuracy", "comparison": ">=", "threshold": 0}
+        ],
+    }
+)
+
+
+@pytest.mark.parametrize("cls", [AuditEnvelope, AuditEnvelopeV2, AiRunStatementV2])
+@pytest.mark.parametrize("profile", ["development", "confidential", "high-assurance", "secure-v1"])
+def test_an_object_without_its_fields_is_refused_not_raised(cls, profile, store, tmp_path):
+    bare = object.__new__(cls)
+    policy = VerificationPolicy(
+        profile=profile,
+        trust_store=store,
+        verifier_id="buyer",
+        max_age=timedelta(days=30),
+        replay_cache=SqliteReplayCache(tmp_path / "replay.sqlite"),
+        replay_mode="check",
+        now=lambda: NOW,
+    )
+    verdict = verify_trusted(bare, store, policy=policy)
+    assert not verdict.trusted and verdict.reasons == ("MALFORMED_REPORT",)
+    assert verify(bare, policy).blocking_reasons == ("MALFORMED_ENVELOPE",)
+    decision = evaluate_evidence(bare, store, BUYER, verification_policy=policy, now=NOW)
+    assert decision.reasons == ("NOT_TRUSTED",)
+
+
+# --- the size of a message ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("length", [MAX_MESSAGE, MAX_MESSAGE + 1, 1_000_000])
+def test_a_message_is_shortened_once_and_says_so(length):
+    short = shorten("k" * length)
+    assert len(short) <= MAX_MESSAGE and shorten(short) == short
+    assert ("more characters" in short) is (length > MAX_MESSAGE)
+
+
+def _huge_documents(env: AiRunStatementV2, v1: AuditEnvelopeV2) -> dict[str, str]:
+    name = "k" * 1_900_000
+    return {
+        "duplicate key": f'{{"{name}": 1, "{name}": 1}}',
+        "unknown report field": json.dumps({**v1.to_dict(), name: 1}),
+        "schema": json.dumps({**v1.to_dict(), "schema": name}),
+        "issue time": json.dumps({**v1.to_dict(), "issued_at": name}),
+        "number": '{"a": 1' + "0" * 1_900_000 + ".0}",
+        "timestamp field": json.dumps({**env.to_dict(), "regauditTimestamps": [{name: 1}]}),
+    }
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["duplicate key", "unknown report field", "schema", "issue time", "number", "timestamp field"],
+)
+def test_untrusted_text_cannot_make_a_refusal_huge(name, signer, store):
+    text = _huge_documents(_good("v2", signer), _good("v1", signer))[name]  # type: ignore[arg-type]
+    verdict = verify_trusted(text, store)
+    assert verdict.reasons == ("MALFORMED_REPORT",)
+    assert 0 < len(verdict.detail) <= MAX_MESSAGE
+
+
+def test_a_policy_error_is_short_too():
+    name = "k" * 1_900_000
+    for text in (f'{{"{name}": 1, "{name}": 1}}', json.dumps({name: 1})):
+        with pytest.raises(PolicyFormatError) as caught:
+            parse_policy(text)
+        assert len(str(caught.value)) <= MAX_MESSAGE
+
+
+def test_errors_keep_their_type_and_code():
+    with pytest.raises(CanonicalError, match="duplicate object key 'a'"):
+        loads_strict('{"a": 1, "a": 2}')
+    error = EnvelopeFormatError("BAD_VALUE", "k" * 1_000_000)
+    assert error.code == "BAD_VALUE" and str(error).startswith("BAD_VALUE: kkk")
+    assert len(str(error)) <= MAX_MESSAGE
+
+
+# --- lists that contain themselves or each other many times --------------------------------------------
+
+
+def _shared(levels: int, leaf: Any = 0) -> list[Any]:
+    """A list that is small in memory and has 2**levels leaves when written as JSON.
+
+    Never let an assertion or an error print one: that walks every path.
+    """
+    out: list[Any] = [leaf, leaf]
+    for _ in range(levels - 1):
+        out = [out, out]
+    return out
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+def test_shared_lists_are_refused_without_walking_every_path(fmt, signer, store):
+    field = "result" if fmt == "v1" else "unknown"
+    document = _good(fmt, signer).to_dict()
+    document[field] = {"x": _shared(60)}
+    before = time.process_time()
+    verdict = verify_trusted(document, store)
+    assert verdict.reasons == ("MALFORMED_REPORT",) and "too large" in verdict.detail
+    assert time.process_time() - before < 5  # walking 2**60 paths would never end
+
+
+@pytest.mark.parametrize("field", ["dp", "result", "parameter_set", "receipt"])
+@pytest.mark.parametrize("cls", [AuditEnvelope, AuditEnvelopeV2])
+def test_shared_lists_in_a_report_object_are_refused_before_it_is_copied(cls, field, signer, store):
+    """``to_dict`` copies some fields path by path, so the object is measured first."""
+    env = _good("v1", signer)
+    values = {f.name: getattr(env, f.name, None) for f in dataclasses.fields(cls)}
+    built = cls(**{**values, field: {"x": _shared(60)}})
+    before = time.process_time()
+    verdict = verify_trusted(built, store)
+    assert verdict.reasons == ("MALFORMED_REPORT",) and "too large" in verdict.detail
+    policy = VerificationPolicy(trust_store=store)
+    assert verify(built, policy).blocking_reasons == ("MALFORMED_ENVELOPE",)
+    assert time.process_time() - before < 5
+
+
+def test_shared_lists_in_the_timestamps_of_a_statement_are_refused(signer, store):
+    env = _good("v2", signer)
+    assert isinstance(env, AiRunStatementV2)
+    entry: Any = {"issuer": "tsa", "tokenB64": "AA==", "issuedAt": _shared(60)}
+    built = dataclasses.replace(env, timestamps=(entry,))
+    before = time.process_time()
+    assert verify_trusted(built, store).reasons == ("MALFORMED_REPORT",)
+    policy = VerificationPolicy(trust_store=store)
+    assert verify(built, policy).blocking_reasons == ("MALFORMED_ENVELOPE",)
+    assert time.process_time() - before < 5
+
+
+@pytest.mark.parametrize(
+    "leaf", ["s" * 1_000_000, 10**4299, -(10**4299)], ids=["str", "int", "neg"]
+)
+def test_a_repeated_long_value_counts_each_time(leaf, signer, store):
+    document = _good("v1", signer).to_dict()
+    document["result"] = {"x": _shared(14, leaf)}
+    before = time.process_time()
+    assert "too large" in verify_trusted(document, store).detail
+    assert time.process_time() - before < 5
+
+
+@pytest.mark.parametrize(
+    "schema", [10**5000, 1, None, ["regaudit-fhe.report.v2"]], ids=["huge", "int", "none", "list"]
+)
+def test_a_schema_that_is_not_text_is_refused(schema, signer, store):
+    """Python refuses to print an integer of more than 4,300 digits, so an error must not try to quote it."""
+    document = {**_good("v1", signer).to_dict(), "schema": schema}
+    assert verify_trusted(document, store).reasons == ("MALFORMED_REPORT",)
+    assert evaluate_evidence(document, store, BUYER, now=NOW).reasons == ("NOT_TRUSTED",)
+
+
+def test_a_number_that_cannot_be_written_is_refused(signer, store):
+    document = _good("v1", signer).to_dict()
+    document["result"] = {**document["result"], "extra": 10**5000}
+    assert verify_trusted(document, store).reasons == ("MALFORMED_REPORT",)
+
+
+def test_a_list_that_contains_itself_is_refused(signer, store):
+    loop: list[Any] = []
+    loop.extend([loop, loop])
+    verdict = verify_trusted({**_good("v2", signer).to_dict(), "unknown": loop}, store)
+    assert verdict.reasons == ("MALFORMED_REPORT",) and "nested too deeply" in verdict.detail
+
+
+@pytest.mark.parametrize("depth, accepted", [(63, True), (64, False)])
+def test_the_depth_limit_counts_the_deepest_path_to_a_shared_list(depth, accepted, signer):
+    """A list first seen near the top must still be measured where it sits deepest."""
+    shared: list[Any] = [0]
+    deep: Any = shared
+    for _ in range(depth - 1):
+        deep = [deep]
+    document = {**_good("v2", signer).to_dict(), "unknown": [shared, deep][1]}
+    both = {**_good("v2", signer).to_dict(), "a": shared, "unknown": deep}
+    for case in (document, both):
+        if accepted:
+            parse_ai_run_v2(case)
+        else:
+            with pytest.raises(EnvelopeFormatError, match="nested too deeply"):
+                parse_ai_run_v2(case)
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+def test_ordinary_sharing_and_size_are_still_accepted(fmt, signer, store):
+    """The same small list used twice is plain JSON, and a mapping may still be larger than the limit for text."""
+    env = _good(fmt, signer)
+    assert verify_trusted(env.to_dict(), store).trusted and verify_trusted(env, store).trusted
+    if fmt == "v2":
+        ignored = {"twice": [_shared(3)] * 2, "long": "s" * (MAX_INPUT_BYTES + 1)}
+        assert verify_trusted({**env.to_dict(), "unknown": ignored}, store).trusted
+
+
+def test_a_mapping_that_is_not_a_dict_is_refused(signer, store):
+    class Odd(dict):  # type: ignore[type-arg]
+        def __contains__(self, key: object) -> bool:
+            raise RuntimeError("read in an unexpected way")
+
+    assert verify_trusted(Odd(_good("v2", signer).to_dict()), store).reasons == (
+        "MALFORMED_REPORT",
+    )
+    with pytest.raises(EnvelopeFormatError):
+        parse_envelope_strict(Odd(_good("v1", signer).to_dict()))

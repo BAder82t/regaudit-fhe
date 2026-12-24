@@ -7,9 +7,11 @@ from datetime import datetime
 
 # Date, "T" (or "t"), time with optional fraction of at most 6 digits, and a
 # "Z"/"z" or +hh:mm / -hh:mm offset. Basic format, space separators, offsets
-# with seconds and sub-microsecond fractions are not accepted.
+# with seconds and sub-microsecond fractions are not accepted. The hour is 00 to 23: from
+# Python 3.14, fromisoformat reads "24:00:00" as midnight of the next day, and a report
+# must not get another verdict on another Python version.
 _RFC3339 = re.compile(  # fullmatch: "$" with match would accept a final "\n"
-    r"(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(\.\d{1,6})?"
+    r"(\d{4})-(\d{2})-(\d{2})[Tt]([01]\d|2[0-3]):(\d{2}):(\d{2})(\.\d{1,6})?"
     r"([Zz]|[+-]\d{2}:\d{2})"
 )
 

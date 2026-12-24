@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+Changes after 0.3.0. Report formats, signed fields and canonicalisation are unchanged.
+
+### Changed
+
+- **A policy rule that names a `unit` now fails if a claim it is about uses another unit** (`RULE_n_UNIT_MISMATCH`). Before, such a claim was ignored. An issuer could list one data file under two input names and state 0.93 `fraction` for one and 10 `percent` for the other, and a rule for `fraction` accepted the report without mentioning the second value. A report that gives one metric in different units for different data files now needs `dataset_sha256` in the rule.
+- A report passed as Python objects is refused if its JSON text would be longer than about 16 MiB. The limit for text and files is still 4 MiB.
+
+### Fixed
+
+- The time `24:00:00` is refused on every Python version. Python 3.14 reads it as midnight of the next day, so the same report could get another verdict there.
+- `verify_trusted`, `verify` and `evaluate_evidence` refuse a report object that was made without its fields. They used to raise `AttributeError`.
+- Error messages that quote a report or a policy are at most 2,000 characters. A long field name could make one almost as large as the report.
+- A small Python value that holds the same list many times can no longer keep the strict parser busy. Each list is read once, and its size counts every time it is used. Reports read from text or a file could not do this.
+
 ## 0.3.0 — unreleased
 
 AI-assisted engineering work; not an audit and no production assurance. Report formats, signed fields,

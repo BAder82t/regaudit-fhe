@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from ._messages import shorten
 from ._time import parse_rfc3339
 from .ai_run import CLAIM_KINDS, PRIMITIVE
 from .ai_run_v2 import AiRunStatementV2
@@ -51,7 +52,10 @@ _RULE_OPTIONAL = frozenset({"unit", "dataset_sha256"})
 
 
 class PolicyFormatError(ValueError):
-    """The policy does not conform to its format. A policy is never partly applied."""
+    """The policy does not conform to its format. A policy is never partly applied. The message is bounded in length."""
+
+    def __init__(self, message: str = "") -> None:
+        super().__init__(shorten(message))
 
 
 @dataclass(frozen=True)
@@ -241,10 +245,10 @@ def _rule_code(index: int, rule: Rule, env: _Evidence) -> str | None:
         named = [c for c in named if input_digest.get(c.get("dataset", "")) == rule.dataset_sha256]
     if not named:
         return f"RULE_{index}_CLAIM_MISSING"
-    if rule.unit is not None:
-        named = [c for c in named if c["unit"] == rule.unit]
-        if not named:
-            return f"RULE_{index}_UNIT_MISMATCH"
+    # A claim in another unit cannot be compared with the threshold. Ignoring it could hide a value that contradicts
+    # the one that passes, so it fails the rule.
+    if rule.unit is not None and any(c["unit"] != rule.unit for c in named):
+        return f"RULE_{index}_UNIT_MISMATCH"
     # Every matching claim must meet the bar: a lower value on another dataset is not hidden by a higher one.
     if not all(_holds(c["value"], rule.comparison, rule.threshold) for c in named):
         return f"RULE_{index}_THRESHOLD_NOT_MET"

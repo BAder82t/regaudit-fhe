@@ -35,13 +35,18 @@ import json
 import math
 from typing import Any
 
+from ._messages import shorten
+
 MAX_DEPTH = 64
 
 MAX_INPUT_BYTES = 4 * 1024 * 1024
 
 
 class CanonicalError(ValueError):
-    """The value or text violates the v2 canonicalisation policy."""
+    """The value or text violates the v2 canonicalisation policy. The message is bounded in length."""
+
+    def __init__(self, message: str = "") -> None:
+        super().__init__(shorten(message))
 
 
 def decode_canonical_b64(text: str, *, length: int | None = None) -> bytes:

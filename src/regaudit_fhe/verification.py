@@ -45,7 +45,12 @@ from .replay import (
     ReplayStateError,
     SqliteReplayCache,
 )
-from .report_v2 import AuditEnvelopeV2, EnvelopeFormatError, _assert_plain_json
+from .report_v2 import (
+    AuditEnvelopeV2,
+    EnvelopeFormatError,
+    _assert_plain_json,
+    assert_object_size,
+)
 from .reports import AuditEnvelope, canonical_json, sha256_hex, verify_signature
 from .schemas import STATEMENT_PRIMITIVES
 from .trust import KeyEntry, TrustStore
@@ -526,6 +531,14 @@ def _is_untrusted_statement(env: AiRunStatementV2) -> bool:
     return False
 
 
+def _is_unreadable_object(env: AuditEnvelope | AuditEnvelopeV2 | AiRunStatementV2) -> bool:
+    try:
+        assert_object_size(env)
+    except (EnvelopeFormatError, AttributeError, RecursionError):
+        return True
+    return False
+
+
 def _is_untrusted_object(env: AuditEnvelope | AuditEnvelopeV2 | AiRunStatementV2) -> bool:
     """Whether this object could answer the verifier's questions in its own way.
 
@@ -572,14 +585,17 @@ def verify(
     fmt = "ai-run.v2" if statement_v2 else ("v2" if v2 else "v1")
     store = policy.trust_store
     view: AiRunV2View | None = None
-    malformed = policy.profile != "development" and _is_untrusted_object(env)
+    # In every profile: an object made without its fields, or too large to serialise, cannot be read.
+    malformed = _is_unreadable_object(env) or (
+        policy.profile != "development" and _is_untrusted_object(env)
+    )
     if isinstance(env, AiRunStatementV2):
         if store is None:
             raise VerificationUnavailable(
                 "an ai_run v2 statement carries no key: verifying it needs a trust store"
             )
         # In every profile: the fields are read again from the signed bytes, so a hand-built object has no say.
-        malformed = _is_untrusted_object(env)
+        malformed = malformed or _is_untrusted_object(env)
         if not malformed:
             try:
                 view = statement_view(env)
