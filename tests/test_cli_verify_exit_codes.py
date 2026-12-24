@@ -51,6 +51,7 @@ def signer() -> rf.Signer:
 
 def _write(path: Path, obj) -> str:
     path.write_text(json.dumps(obj) if not isinstance(obj, str) else obj)
+    path.chmod(0o600)
     return str(path)
 
 

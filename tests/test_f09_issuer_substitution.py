@@ -249,6 +249,7 @@ def test_verify_receipt_and_verify_envelope_or_raise(form, expected):
 def _cli(tmp_path: Path, form: str, profile: str) -> subprocess.CompletedProcess[str]:
     (tmp_path / "r.json").write_text(json.dumps(report(FORGED).to_dict()))
     (tmp_path / "t.json").write_text(json.dumps(STORES[form]))
+    (tmp_path / "t.json").chmod(0o600)
     args = ["-i", "r.json", "--trusted-keys", "t.json", "--profile", profile]
     if profile != "development":
         args += [

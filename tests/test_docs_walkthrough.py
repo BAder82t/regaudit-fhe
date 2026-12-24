@@ -53,6 +53,7 @@ def test_walkthrough_commands_run_and_exit_as_documented(tmp_path: Path) -> None
     env["PATH"] = f"{shim}{os.pathsep}{env['PATH']}"
     work = tmp_path / "work"
     work.mkdir()
+    work.chmod(0o700)
     bash = shutil.which("bash")
     assert bash
     proc = subprocess.run(  # noqa: S603 - fixed argv; the script is this repository's own documentation

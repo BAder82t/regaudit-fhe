@@ -75,6 +75,7 @@ def test_the_note_is_not_on_an_entries_store(tmp_path):
 def test_the_versioned_response_states_the_binding(form, who, expected, tmp_path):
     (tmp_path / "r.json").write_text(json.dumps(report(who).to_dict()))
     (tmp_path / "t.json").write_text(json.dumps(STORES[form]))
+    (tmp_path / "t.json").chmod(0o600)
     out = subprocess.run(
         [sys.executable, "-m", "regaudit_fhe.cli", "verify", "-i", "r.json", "--trusted-keys", "t.json",
          "--response-format", "v2"],
