@@ -922,7 +922,7 @@ def test_a_v2_statement_the_policy_rejects_is_not_recorded(tmp_path, form):
 
 def test_a_v2_statement_recorded_during_the_decision_is_refused(tmp_path, monkeypatch):
     """Another verifier records the statement between the two verifications: it is accepted once, not twice."""
-    import regaudit_fhe.evidence_policy as ep
+    from regaudit_fhe import evidence_policy as ep
 
     signer = _signer()
     recording = _recording(tmp_path, signer)

@@ -139,7 +139,7 @@ def _dsse_b64(value: Any, name: str) -> bytes:
             if base64.urlsafe_b64encode(raw).decode("ascii") == value:
                 return raw
     except (binascii.Error, ValueError):
-        pass
+        pass  # refused below, with the same message as text that decodes but is not canonical
     raise EnvelopeFormatError("BAD_VALUE", f"{name} is not canonical standard or URL-safe base64")
 
 
