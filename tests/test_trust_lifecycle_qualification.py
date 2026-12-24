@@ -59,6 +59,7 @@ def _two_key_store(tmp_path: Path, name: str = "store.json") -> Path:
         k: {"issuer": "acme", "public_key_pem": _pem(), "status": "active"} for k in ("a-1", "b-1")
     }
     path.write_text(json.dumps({"entries": entries}, indent=2) + "\n")
+    path.chmod(0o600)
     return path
 
 
@@ -179,6 +180,7 @@ def test_retire_equal_to_not_before_is_allowed_earlier_is_not(tmp_path):
     data = json.loads(path.read_text())
     data["entries"]["a-1"]["not_before"] = "2026-06-01T00:00:00Z"
     path.write_text(json.dumps(data))
+    path.chmod(0o600)
     with pytest.raises(lc.LifecycleRefused, match="not_before"):
         lc.retire(str(path), "a-1", at="2026-05-31T23:59:59Z", now=NOW)
     lc.retire(str(path), "a-1", at="2026-06-01T00:00:00Z", now=NOW)
@@ -207,6 +209,7 @@ def test_result_reports_before_after_and_digest(tmp_path):
 
 def test_status_rows_fields(tmp_path):
     path = _two_key_store(tmp_path)
+    path.chmod(0o644)
     lc.retire(str(path), "a-1", at=R, now=NOW)
     lc.revoke(str(path), "b-1", compromised_from=C_EARLY, now=NOW)
     out = lc.status_rows(str(path))
@@ -235,6 +238,7 @@ def _build_store(tmp_path: Path, signer: rf.Signer, state: str) -> TrustStore:
     path = tmp_path / "matrix-store.json"
     entry = {"issuer": signer.issuer, "public_key_pem": signer.public_key_pem(), "status": "active"}
     path.write_text(json.dumps({"entries": {signer.key_id: entry}}))
+    path.chmod(0o600)
     stamp = BOUNDARY.isoformat().replace("+00:00", "Z")
     if state == "retired":
         lc.retire(str(path), signer.key_id, at=stamp, now=NOW)
@@ -248,6 +252,7 @@ def _build_store(tmp_path: Path, signer: rf.Signer, state: str) -> TrustStore:
                 {"entries": {"someone-else": {**entry, "public_key_pem": _pem(), "issuer": "x"}}}
             )
         )
+        path.chmod(0o600)
     return TrustStore.from_json(str(path))
 
 
@@ -398,6 +403,7 @@ def test_no_retroactive_invalidation_by_local_edit_alone(tmp_path):
             }
         )
     )
+    path.chmod(0o600)
     signed = datetime(2026, 9, 1, tzinfo=UTC)
     env = envelope_v2("drift", _report(), signer=signer, deployment_id="p", issued_at=signed)
     env = env.with_timestamp(issuer="t", token=b"ok:" + env.sealed_digest(), issued_at=signed)
@@ -416,14 +422,17 @@ def test_no_retroactive_invalidation_by_local_edit_alone(tmp_path):
 
     path2 = tmp_path / "s2.json"
     path2.write_bytes(Path(str(path) + ".prev").read_bytes())  # the retired-only copy
+    path2.chmod(0o600)
     lc.revoke(str(path2), "acme-1", compromised_from="2026-08-01T00:00:00Z", now=NOW)
     ok, why = verify_with(path2, env, kw)
     assert not ok and "SIGNED_AFTER_COMPROMISE" in why
     path3 = tmp_path / "s3.json"
     path3.write_bytes(path2.read_bytes())
+    path3.chmod(0o600)
     # the same sign/verify pair, revoked with unknown boundary, is refused outright
     p4 = tmp_path / "s4.json"
     p4.write_bytes(Path(str(path2) + ".prev").read_bytes())
+    p4.chmod(0o600)
     lc.revoke(str(p4), "acme-1", compromised_from=None, now=NOW)
     ok, why = verify_with(p4, env, kw)
     assert not ok and "KEY_COMPROMISED_NO_CHRONOLOGY" in why
@@ -445,6 +454,7 @@ def test_rotation_new_key_id_and_old_retired(tmp_path):
     path.write_text(json.dumps({"entries": {
         s.key_id: {"issuer": "acme", "public_key_pem": s.public_key_pem(), "status": "active"}
         for s in (old, new)}}))  # fmt: skip
+    path.chmod(0o600)
     lc.retire(str(path), "acme-2026a", at="2026-10-01T00:00:00Z", now=NOW)
     store = TrustStore.from_json(str(path))
     pol = VerificationPolicy(trust_store=store, now=lambda: NOW)
@@ -537,6 +547,7 @@ def test_no_temp_files_remain_after_success_or_refusal(tmp_path):
 def test_symlinked_store_is_edited_through_the_link(tmp_path):
     real_dir = tmp_path / "real"
     real_dir.mkdir()
+    real_dir.chmod(0o700)
     real = _two_key_store(real_dir, "trust.json")
     link = tmp_path / "link.json"
     link.symlink_to(real)
@@ -627,6 +638,7 @@ def test_malformed_store_is_refused_and_left_untouched(tmp_path, kind, cmd):
     path = tmp_path / "bad.json"
     body = MALFORMED[kind] if MALFORMED[kind] is not None else _mutated_payload(kind)
     path.write_bytes(body)
+    path.chmod(0o600)
     with pytest.raises((TrustStoreError, lc.LifecycleRefused)):
         if cmd == "retire":
             lc.retire(str(path), "a-1", at=None, now=NOW)
@@ -654,6 +666,7 @@ def test_store_at_the_size_limit_is_not_refused_for_size(tmp_path):
     data = json.loads(path.read_text())
     data["entries"]["a-1"]["issuer"] = "x" * 1000
     path.write_text(json.dumps(data))
+    path.chmod(0o600)
     lc.retire(str(path), "a-1", at=None, now=NOW)  # control: a large-ish valid store works
 
 
@@ -664,6 +677,7 @@ def test_many_entries_store_edit_is_correct(tmp_path):
         for i in range(300)
     }
     path.write_text(json.dumps({"entries": entries}, indent=2))
+    path.chmod(0o600)
     lc.retire(str(path), "k-0150", at=None, now=NOW)
     after = TrustStore.from_json(str(path))
     assert sum(1 for e in after.entries.values() if e.status == "retired") == 1
@@ -682,6 +696,7 @@ def test_bare_mapping_and_legacy_keys_forms_are_refused_by_edit_not_converted(tm
     for name, payload in forms.items():
         p = tmp_path / name
         p.write_text(json.dumps(payload))
+        p.chmod(0o600)
         before = p.read_bytes()
         for fn in (
             lambda q: lc.retire(q, "k", at=None, now=NOW),
@@ -705,6 +720,7 @@ def test_status_distinguishes_all_three_forms_and_is_read_only(tmp_path):
     for name, (payload, form) in forms.items():
         p = tmp_path / name
         p.write_text(json.dumps(payload))
+        p.chmod(0o600)
         before = p.read_bytes()
         out = lc.status_rows(str(p))
         assert out["store_form"] == form
@@ -718,12 +734,14 @@ def test_manual_migration_of_legacy_store_is_a_re_enrolment_and_loads(tmp_path):
     pem = _pem()
     legacy = tmp_path / "legacy.json"
     legacy.write_text(json.dumps({"keys": {"k": pem}, "revoked": []}))
+    legacy.chmod(0o600)
     new = tmp_path / "entries.json"
     new.write_text(
         json.dumps(
             {"entries": {"k": {"issuer": "acme", "public_key_pem": pem, "status": "active"}}}
         )
     )
+    new.chmod(0o600)
     assert TrustStore.from_json(str(legacy)).keys == TrustStore.from_json(str(new)).keys
     lc.revoke(str(new), "k", compromised_from=None, now=NOW)
     assert TrustStore.from_json(str(new)).is_revoked("k")
@@ -742,6 +760,7 @@ def test_entries_store_with_unusual_but_valid_fields_roundtrips(tmp_path):
         "parameter_set_pin": "a" * 64,
     }
     path.write_text(json.dumps({"entries": {"k": e, "j": {**e, "public_key_pem": _pem()}}}))
+    path.chmod(0o600)
     before = TrustStore.from_json(str(path)).entry("j")
     lc.retire(str(path), "k", at=None, now=NOW)
     new = json.loads(path.read_text())["entries"]
@@ -764,6 +783,7 @@ def test_unicode_issuer_is_preserved_through_an_edit(tmp_path):
         ),
         encoding="utf-8",
     )
+    path.chmod(0o600)
     lc.retire(str(path), "k", at=None, now=NOW)
     assert TrustStore.from_json(str(path)).entry("k").issuer == "Bänk Ünïcode ✓"  # type: ignore[union-attr]
 
@@ -873,6 +893,7 @@ def test_cli_refusals_exit_2_unusable_exit_3_and_write_nothing(tmp_path):
         assert r.returncode == 2 and "refused" in r.stderr, (args, r.stderr)
     assert (tmp_path / "s.json").read_bytes() == before
     (tmp_path / "legacy.json").write_text(json.dumps({"keys": {"k": _pem()}}))
+    (tmp_path / "legacy.json").chmod(0o600)
     r = _cli(tmp_path, "trust", "retire", "--store", "legacy.json", "--key-id", "k")
     assert r.returncode == 3 and "entries" in r.stderr
     s = _cli(tmp_path, "trust", "status", "--store", "s.json", "--key-id", "ghost")

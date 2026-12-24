@@ -137,6 +137,7 @@ def cli(*args: str, cwd: Path, env=None) -> subprocess.CompletedProcess[str]:
 def _signed_cli_report(cwd: Path, issued_at=None) -> None:
     (cwd / "r.json").write_text(report(issued_at or T0).to_json())
     (cwd / "t.json").write_text(json.dumps({"entries": {"k": ENTRY}}))
+    (cwd / "t.json").chmod(0o600)
 
 
 def test_cli_verify_on_a_published_file_exits_3_and_says_how_to_migrate(tmp_path):
@@ -632,6 +633,7 @@ def real_file(tmp_path: Path) -> tuple[Path, dict]:
     assert fixture["written_by"] == "0.2.1"
     db = tmp_path / "published.db"
     db.write_bytes(base64.b64decode(fixture["file_b64"]))
+    db.chmod(0o600)
     return db, fixture
 
 

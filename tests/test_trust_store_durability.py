@@ -221,6 +221,7 @@ def test_directory_without_read_permission_is_refused_not_locked_around(tmp_path
     """S2: documented limitation. The lock needs a readable directory; falling back to the file would not be a lock."""
     d = tmp_path / "d"
     d.mkdir()
+    os.chmod(d, 0o700)
     store = d / "s.json"
     assert _add(store, keys[0]) == 0
     before = store.read_bytes()

@@ -48,6 +48,7 @@ def files(tmp_path: Path, signer: rf.Signer) -> tuple[str, str]:
     entry = {"issuer": signer.issuer, "public_key_pem": signer.public_key_pem(), "status": "active"}
     store = tmp_path / "trust.json"
     store.write_text(json.dumps({"entries": {signer.key_id: entry}}))
+    store.chmod(0o600)
     return str(report), str(store)
 
 

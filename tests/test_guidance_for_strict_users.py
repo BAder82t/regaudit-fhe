@@ -65,6 +65,7 @@ def test_the_policy_refusal_points_to_trust_add(profile, tmp_path):
 @pytest.mark.parametrize("profile", STRICT)
 def test_the_refusal_of_a_migrated_store_points_to_trust_add(profile, tmp_path):
     (tmp_path / "old.json").write_text(json.dumps(LEGACY))
+    (tmp_path / "old.json").chmod(0o600)
     assert (
         cli(
             "trust",
@@ -94,6 +95,7 @@ def work(tmp_path: Path) -> Path:
     )
     (tmp_path / "r.json").write_text(json.dumps(env.to_dict()))
     (tmp_path / "t.json").write_text(json.dumps(LEGACY))
+    (tmp_path / "t.json").chmod(0o600)
     return tmp_path
 
 

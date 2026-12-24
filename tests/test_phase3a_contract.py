@@ -294,6 +294,7 @@ def _files(tmp_path: Path, signer, **entry_over):
     entry.update(entry_over)
     store = tmp_path / "trust.json"
     store.write_text(json.dumps({"entries": {signer.key_id: entry}}))
+    store.chmod(0o600)
     report = tmp_path / "report.json"
     report.write_text(json.dumps(_v2(signer, issued_at=datetime.now(UTC)).to_dict()))
     return str(report), str(store)
@@ -340,6 +341,7 @@ def test_cli_refuses_v1_in_confidential_profile_with_replay_required(tmp_path: P
             }
         )
     )
+    store.chmod(0o600)
     v1 = tmp_path / "v1.json"
     v1.write_text(json.dumps(rf.envelope("fairness", _report(), signer=s).to_dict()))
     args = ("-i", str(v1), "--trusted-keys", str(store), "--profile", "confidential",
@@ -364,6 +366,7 @@ def test_gate_key_alias_is_refused_by_every_loader(tmp_path: Path, monkeypatch):
     }
     path = tmp_path / "alias.json"
     path.write_text(json.dumps(payload))
+    path.chmod(0o600)
     with pytest.raises(TrustStoreError):
         TrustStore.from_dict(payload)
     with pytest.raises(TrustStoreError):

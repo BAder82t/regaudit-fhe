@@ -209,6 +209,7 @@ def test_enrolment_never_replaces_or_converts_an_existing_store(work):
     assert again.returncode == 2 and (work / "store.json").read_bytes() != b""
     legacy = work / "legacy.json"
     legacy.write_text(json.dumps({"keys": {"a": (work / "k.pub").read_text()}}))
+    legacy.chmod(0o600)
     refused = cli(
         "trust", "add", "--store", "legacy.json", "--key-id", "b", "--issuer", "acme",
         "--public-key", "k2.pub", "--fingerprint", second["fingerprint_sha256"], cwd=work,
