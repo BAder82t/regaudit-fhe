@@ -27,10 +27,12 @@ from typing import Any
 
 from ._time import parse_rfc3339
 from .ai_run import CLAIM_KINDS, PRIMITIVE
+from .ai_run_v2 import AiRunStatementV2
 from .canonical import CanonicalError, loads_strict
-from .report_v2 import AuditEnvelopeV2, EnvelopeFormatError, parse_envelope_strict
+from .report_v2 import AuditEnvelopeV2, EnvelopeFormatError
+from .reports import AuditEnvelope
 from .trust import TrustStore
-from .trusted import TrustedVerification, verify_trusted
+from .trusted import TrustedVerification, parse_report_strict, verify_trusted
 from .verification import VerificationPolicy
 
 POLICY_VERSION = 1
@@ -190,11 +192,51 @@ def _holds(value: int | float, comparison: str, threshold: int | float) -> bool:
     return value == threshold
 
 
-def _rule_code(index: int, rule: Rule, env: AuditEnvelopeV2) -> str | None:
-    input_digest = {i["name"]: i["sha256"] for i in env.result["inputs"]}
-    named = [
-        c for c in env.result["claims"] if c["kind"] == rule.kind and c["metric"] == rule.metric
-    ]
+@dataclass(frozen=True)
+class _Evidence:
+    """What the policy reads from an ``ai_run`` report, the same for v1 and v2."""
+
+    issuer: str
+    key_id: str
+    issued_at: str
+    subject_sha256: str
+    input_sha256: Mapping[str, str]
+    claims: tuple[Mapping[str, Any], ...]
+
+
+def _evidence(env: AuditEnvelope | AuditEnvelopeV2 | AiRunStatementV2) -> _Evidence | None:
+    """Read the ``ai_run`` fields of a parsed report, or ``None`` if it is not an ``ai_run`` report."""
+    if isinstance(env, AiRunStatementV2):
+        statement = env.statement()
+        pred = statement["predicate"]
+        return _Evidence(
+            issuer=pred["issuer"],
+            key_id=pred["keyId"],
+            issued_at=pred["issuedAt"],
+            subject_sha256=statement["subject"][0]["digest"]["sha256"],
+            # A code input may carry only a git commit; a dataset rule can only name a sha256.
+            input_sha256={
+                i["resource"]["name"]: i["resource"]["digest"]["sha256"]
+                for i in pred["inputs"]
+                if "sha256" in i["resource"]["digest"]
+            },
+            claims=tuple(pred["claims"]),
+        )
+    if not isinstance(env, AuditEnvelopeV2) or env.primitive != PRIMITIVE:
+        return None
+    return _Evidence(
+        issuer=env.issuer,
+        key_id=env.key_id,
+        issued_at=env.issued_at,
+        subject_sha256=env.result["subject"]["sha256"],
+        input_sha256={i["name"]: i["sha256"] for i in env.result["inputs"]},
+        claims=tuple(env.result["claims"]),
+    )
+
+
+def _rule_code(index: int, rule: Rule, env: _Evidence) -> str | None:
+    input_digest = env.input_sha256
+    named = [c for c in env.claims if c["kind"] == rule.kind and c["metric"] == rule.metric]
     if rule.dataset_sha256 is not None:
         named = [c for c in named if input_digest.get(c.get("dataset", "")) == rule.dataset_sha256]
     if not named:
@@ -210,7 +252,7 @@ def _rule_code(index: int, rule: Rule, env: AuditEnvelopeV2) -> str | None:
 
 
 def evaluate_evidence(
-    report: str | bytes | Mapping[str, Any],
+    report: str | bytes | Mapping[str, Any] | AuditEnvelopeV2 | AiRunStatementV2,
     trust_store: TrustStore,
     policy: EvidencePolicy,
     *,
@@ -228,8 +270,9 @@ def evaluate_evidence(
     verification refuses it as a replay and the decision is ``NOT_TRUSTED``, so the report is accepted once. A
     report already recorded gives ``NOT_TRUSTED`` before ``policy`` runs; ``decision.verification`` says that the
     cause was ``REPLAY_DETECTED``. With ``replay_mode="check"`` nothing is recorded, and with replay checking off
-    (the default) the same report can be evaluated any number of times. In record mode the report is read twice:
-    pass bytes, text or an envelope, or a mapping that does not change during the call.
+    (the default) the same report can be evaluated any number of times. The report is read once: both
+    verifications and ``policy`` use the same parsed object. An ``ai_run`` v2 statement follows the same rules, and
+    shares its replay identity with a v1 report that has the same key id and run id.
 
     Time: ``now`` is used only for the policy's own checks (maximum age and future date). Verification uses the
     clock of ``verification_policy``, which is the real clock by default. To evaluate at a fixed time, set both.
@@ -242,15 +285,20 @@ def evaluate_evidence(
         if record and verification_policy is not None
         else verification_policy
     )
-    verdict = verify_trusted(report, trust_store, policy=first)
+    # Parse once. Both verifications and the policy then read the same object, so a report that reads differently
+    # each time (an object whose to_dict changes) cannot be verified as one statement and judged as another.
+    try:
+        parsed: AuditEnvelope | AuditEnvelopeV2 | AiRunStatementV2 = parse_report_strict(report)
+    except (EnvelopeFormatError, CanonicalError, json.JSONDecodeError):
+        # Refused whatever this says; it runs for the reason it gives. ``first`` never records.
+        return PolicyDecision(
+            False, ("NOT_TRUSTED",), verify_trusted(report, trust_store, policy=first)
+        )
+    verdict = verify_trusted(parsed, trust_store, policy=first)
     if not verdict.trusted:
         return PolicyDecision(False, ("NOT_TRUSTED",), verdict)
-    try:
-        source = report.to_dict() if isinstance(report, AuditEnvelopeV2) else report
-        env = parse_envelope_strict(source)
-    except (EnvelopeFormatError, CanonicalError, json.JSONDecodeError):
-        return PolicyDecision(False, ("NOT_TRUSTED",), verdict)
-    if not isinstance(env, AuditEnvelopeV2) or env.primitive != PRIMITIVE:
+    env = _evidence(parsed)
+    if env is None:
         return PolicyDecision(False, ("WRONG_PRIMITIVE",), verdict)
 
     clock = now if now is not None else datetime.now(timezone.utc)
@@ -266,10 +314,7 @@ def evaluate_evidence(
         reasons.append("FUTURE_DATED")
     elif policy.max_age_days is not None and clock - issued > timedelta(days=policy.max_age_days):
         reasons.append("TOO_OLD")
-    if (
-        policy.subject_sha256 is not None
-        and env.result["subject"]["sha256"] != policy.subject_sha256
-    ):
+    if policy.subject_sha256 is not None and env.subject_sha256 != policy.subject_sha256:
         reasons.append("SUBJECT_MISMATCH")
     for index, rule in enumerate(policy.rules):
         code = _rule_code(index, rule, env)
@@ -280,7 +325,7 @@ def evaluate_evidence(
     if record:
         # Only now is the report used up. This is the same verification as above, in record mode, so every check
         # runs again at the time of recording and the record itself is atomic in the replay store.
-        verdict = verify_trusted(report, trust_store, policy=verification_policy)
+        verdict = verify_trusted(parsed, trust_store, policy=verification_policy)
         if not verdict.trusted:
             return PolicyDecision(False, ("NOT_TRUSTED",), verdict)
     return PolicyDecision(True, (), verdict)

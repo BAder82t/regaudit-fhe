@@ -63,6 +63,7 @@ from ._trust_lifecycle import retire as retire_key
 from ._trust_lifecycle import revoke as revoke_key
 from ._trust_lifecycle import scope as scope_key
 from ._verification_response import response_v2
+from .ai_run_v2 import AiRunStatementV2
 from .canonical import MAX_INPUT_BYTES, CanonicalError, loads_strict
 from .replay import (
     ReplayMigrationRefused,
@@ -71,7 +72,7 @@ from .replay import (
     migrate_replay_file,
     replay_file_status,
 )
-from .report_v2 import AuditEnvelopeV2, EnvelopeFormatError, envelope_v2, parse_envelope_strict
+from .report_v2 import AuditEnvelopeV2, EnvelopeFormatError, envelope_v2
 from .reports import AuditEnvelope, Signer, commitments_for, envelope
 from .schemas import SchemaError, list_schemas, load_schema, validate_input
 from .trust import (
@@ -82,6 +83,7 @@ from .trust import (
     store_location_problem,
     store_storage_problem,
 )
+from .trusted import parse_report_strict
 from .verification import (
     PROFILES,
     PolicyError,
@@ -1056,7 +1058,7 @@ def _cmd_verify(args: argparse.Namespace) -> int:
         sys.stderr.write(_unread_replay_db(args.replay_db, replay_mode_explicit))
         return 2
     try:
-        env = parse_envelope_strict(_read_report(args.input))
+        env = parse_report_strict(_read_report(args.input))
     except OSError as exc:
         sys.stderr.write(f"cannot read {args.input!r}: {exc}\n")
         return 2
@@ -1077,6 +1079,13 @@ def _cmd_verify(args: argparse.Namespace) -> int:
             sys.stderr.write(
                 f"warning: another account could change which keys --trusted-keys trusts: {trust_store.storage_problem}\n"
             )
+    if trust_store is None and isinstance(env, AiRunStatementV2):
+        # No self-signed mode for this format: the envelope carries no key to check the signature with.
+        sys.stderr.write(
+            "no trust material: an ai_run v2 statement carries no key, so it can only be verified with "
+            "--trusted-keys (--allow-self-signed does not apply to it).\n"
+        )
+        return 2
     if trust_store is None and not args.allow_self_signed:
         sys.stderr.write(
             "no trust material: pass --trusted-keys to authenticate the issuer, or "
@@ -1238,7 +1247,7 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
         sys.stderr.write(f"cannot read {args.input!r}: {exc}\n")
         return 2
     try:
-        parse_envelope_strict(report)  # only to tell a malformed report (2) from a refused one (1)
+        parse_report_strict(report)  # only to tell a malformed report (2) from a refused one (1)
     except (CanonicalError, EnvelopeFormatError) as exc:
         sys.stderr.write(f"malformed report: {exc}\n")
         return 2
@@ -1558,7 +1567,9 @@ def build_parser() -> argparse.ArgumentParser:
         epilog="Exit codes: 0 accepted; 1 rejected (not trusted, wrong primitive or a policy check failed); "
         "2 invalid input or usage; 3 the trust store or replay store is unusable or verification is not possible.",
     )
-    evaluate_p.add_argument("--input", "-i", required=True, help="ai_run report JSON.")
+    evaluate_p.add_argument(
+        "--input", "-i", required=True, help="ai_run report JSON (v1 report or v2 statement)."
+    )
     evaluate_p.add_argument(
         "--trusted-keys",
         required=True,

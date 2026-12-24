@@ -28,13 +28,14 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from .canonical import CanonicalError
+from .ai_run_v2 import AiRunStatementV2, parse_ai_run_v2
+from .canonical import CanonicalError, loads_strict
 from .report_v2 import AuditEnvelopeV2, EnvelopeFormatError, parse_envelope_strict
 from .reports import AuditEnvelope
 from .trust import TrustStore
 from .verification import VerificationPolicy, VerificationResult, verify
 
-__all__ = ["TrustVerdict", "TrustedVerification", "verify_trusted"]
+__all__ = ["TrustVerdict", "TrustedVerification", "parse_report_strict", "verify_trusted"]
 
 
 class TrustVerdict(str, enum.Enum):
@@ -77,8 +78,37 @@ def _refused(code: str, detail: str) -> TrustedVerification:
     return TrustedVerification(TrustVerdict.INVALID, (code,), detail)
 
 
+def _is_dsse(value: Any) -> bool:
+    return isinstance(value, Mapping) and "payloadType" in value
+
+
+def parse_report_strict(
+    report: str | bytes | Mapping[str, Any] | AuditEnvelope | AuditEnvelopeV2 | AiRunStatementV2,
+) -> AuditEnvelope | AuditEnvelopeV2 | AiRunStatementV2:
+    """Strictly parse any report this library verifies: ``report.v1``, ``report.v2`` or an ``ai_run`` v2 DSSE
+    envelope (recognised by its ``payloadType`` field). Raises ``EnvelopeFormatError`` or ``CanonicalError``."""
+    if isinstance(report, AiRunStatementV2):
+        try:
+            document = report.to_dict()
+        except (TypeError, ValueError) as exc:
+            raise EnvelopeFormatError(
+                "BAD_TYPE", f"not a readable ai_run v2 statement: {exc}"
+            ) from exc
+        return parse_ai_run_v2(document)
+    source: Any = (
+        report.to_dict() if isinstance(report, AuditEnvelope | AuditEnvelopeV2) else report
+    )
+    if isinstance(source, str | bytes | bytearray):
+        text = bytes(source) if isinstance(source, bytearray) else source
+        if _is_dsse(loads_strict(text)):
+            return parse_ai_run_v2(text)
+    elif _is_dsse(source):
+        return parse_ai_run_v2(source)
+    return parse_envelope_strict(source)
+
+
 def verify_trusted(
-    report: str | bytes | Mapping[str, Any] | AuditEnvelope | AuditEnvelopeV2,
+    report: str | bytes | Mapping[str, Any] | AuditEnvelope | AuditEnvelopeV2 | AiRunStatementV2,
     trust_store: TrustStore,
     *,
     policy: VerificationPolicy | None = None,
@@ -93,6 +123,8 @@ def verify_trusted(
 
     Pass the report as text or bytes to get duplicate-key detection. A mapping or an
     envelope object is re-serialised and checked for plain, finite, canonical JSON.
+    An ``ai_run`` v2 DSSE envelope (it has a ``payloadType`` field) is verified from its
+    signed payload bytes; see :mod:`regaudit_fhe.ai_run_v2`.
 
     Malformed or ambiguous reports return ``INVALID`` (they do not raise).
     ``VerificationUnavailable`` and ``PolicyError`` still propagate: they mean the
@@ -108,11 +140,8 @@ def verify_trusted(
         base, trust_store=trust_store, allow_self_signed=False, check_provenance=True
     )
 
-    source: Any = (
-        report.to_dict() if isinstance(report, AuditEnvelope | AuditEnvelopeV2) else report
-    )
     try:
-        env = parse_envelope_strict(source)
+        env = parse_report_strict(report)
     except (EnvelopeFormatError, CanonicalError) as exc:
         return _refused("MALFORMED_REPORT", str(exc))
 

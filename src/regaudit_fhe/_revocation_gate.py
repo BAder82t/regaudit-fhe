@@ -29,6 +29,7 @@ from . import _revocation_state as st
 from . import _verification_response as vr
 from ._keys import spki_fingerprint
 from ._time import parse_rfc3339
+from .ai_run_v2 import AiRunStatementV2
 from .report_v2 import AuditEnvelopeV2
 from .trust import TrustStore
 from .verification import PolicyError, VerificationPolicy, VerificationResult, verify
@@ -343,6 +344,8 @@ def verify_with_revocation(
     :class:`~regaudit_fhe._revocation_state.FileStateStore`, and disclose that it is a local file."""
     if ctx.mode == MODE_OFF:
         return Decision(verify(env, policy), None)
+    if isinstance(env, AiRunStatementV2):
+        raise PolicyError("revocation checking does not support ai_run v2 statements")
     if type(policy.profile) is not str or policy.profile == "high-assurance":
         raise PolicyError(HIGH_ASSURANCE_UNAVAILABLE)
     if type(ctx.store) is not st.FileStateStore:
