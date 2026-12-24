@@ -5,6 +5,9 @@ against the published `regaudit-fhe==0.2.0` wheel from PyPI, in a clean director
 2026-10-31, and the output shown is what it printed (timestamps, ids and the fingerprint differ on every run). A test
 in this repository (`tests/test_docs_walkthrough.py`) re-runs these commands against the source tree.
 
+Work in a folder that only you can write to. From 0.3.0, `trust add` refuses a folder that your group or others can
+write to, and some Linux systems (`umask 002`) create folders that way. If it refuses, run `chmod g-w .` there.
+
 You will play two roles on one machine: the **issuer** (signs reports) and the **verifier** (decides whom to trust).
 In real use they are different people, and the verifier's trust store lives on the verifier's machine only.
 
