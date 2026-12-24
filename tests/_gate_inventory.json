@@ -85,7 +85,7 @@
     "test_a_timestamp_over_anything_else_fails": "0f6e9dbc8268d818ed9d85d728c10775930a44769ac43c256ab6d74f52bfd124",
     "test_a_timestamp_over_the_sealed_digest_gives_authenticated_chronology": "3863ed646fcb9c38bae89451597da684c87c605cccfbc63229efc135b6b4d2b4",
     "test_a_v1_report_and_a_v2_statement_share_the_replay_identity": "10dd3048b6caeda6e4bb0a7925ddca3395a45f33ec0ddc86ab27c88f6ddb06f3",
-    "test_a_v2_statement_recorded_during_the_decision_is_refused": "805f90eb4b7940de459e7e434865ccff1823a45df34cf2b89615b973bc9d249d",
+    "test_a_v2_statement_recorded_during_the_decision_is_refused": "4e8a519c485c5abe20c749481eeb919ffc7a8cd14e87f1ed539336ab1d0ce8e0",
     "test_a_v2_statement_the_policy_rejects_is_not_recorded": "d9230068f7f113de0eb059bb6deef1a51d9a053a9edb09e6493cbb76328fc25c",
     "test_an_entry_that_does_not_name_ai_run_is_refused": "2ecc866de97859e3266b376c6c98d3ceac083a9edc13f416b0fcc5ed0dcba35f",
     "test_audience_and_high_assurance": "85f9b39b1c1d3863c4c0345b30f54523936a17b02077d4c64f9c702b4f6747ba",

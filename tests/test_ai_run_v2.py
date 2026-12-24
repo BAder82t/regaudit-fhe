@@ -922,22 +922,19 @@ def test_a_v2_statement_the_policy_rejects_is_not_recorded(tmp_path, form):
 
 def test_a_v2_statement_recorded_during_the_decision_is_refused(tmp_path, monkeypatch):
     """Another verifier records the statement between the two verifications: it is accepted once, not twice."""
-    from regaudit_fhe import evidence_policy as ep
-
     signer = _signer()
     recording = _recording(tmp_path, signer)
     env = _stmt(signer)
-    real = ep.verify_trusted
     calls: list[str] = []
 
     def racing(report: Any, store: TrustStore, *, policy: Any) -> Any:
         calls.append(policy.replay_mode)
-        verdict = real(report, store, policy=policy)
+        verdict = verify_trusted(report, store, policy=policy)
         if len(calls) == 1:
             assert verify(env, recording).accepted
         return verdict
 
-    monkeypatch.setattr(ep, "verify_trusted", racing)
+    monkeypatch.setattr("regaudit_fhe.evidence_policy.verify_trusted", racing)
     decision = evaluate_evidence(
         env, _store(signer), POLICY, verification_policy=recording, now=NOW
     )
