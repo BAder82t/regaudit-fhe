@@ -73,6 +73,7 @@ def cli(*args: str, cwd: Path) -> subprocess.CompletedProcess[str]:
 @pytest.fixture
 def migrated(tmp_path: Path) -> Path:
     (tmp_path / "old.json").write_text(json.dumps({"keys": {"k": PEM}}))
+    (tmp_path / "old.json").chmod(0o600)
     out = cli(
         "trust",
         "migrate",
@@ -86,6 +87,7 @@ def migrated(tmp_path: Path) -> Path:
     )
     assert out.returncode == 0, out.stderr
     (tmp_path / "out.json").write_text(out.stdout)
+    (tmp_path / "out.json").chmod(0o600)
     (tmp_path / "r.json").write_text(json.dumps(report().to_dict()))
     return tmp_path
 
@@ -114,6 +116,7 @@ def test_the_output_says_this_is_a_statement_and_not_a_binding(migrated):
 
 def test_a_dry_run_says_the_same_and_writes_nothing(tmp_path):
     (tmp_path / "old.json").write_text(json.dumps({"keys": {"k": PEM}}))
+    (tmp_path / "old.json").chmod(0o600)
     out = cli(
         "trust", "migrate", "--source", "old.json", "--target", "new.json", "--issuer", "k=acme", "--dry-run",
         cwd=tmp_path,
@@ -136,6 +139,7 @@ def test_control_a_store_never_migrated_has_no_new_field(command, tmp_path):
             {"entries": {"k": {"issuer": "acme", "public_key_pem": PEM, "status": "active"}}}
         )
     )
+    (tmp_path / "t.json").chmod(0o600)
     body = json.loads(cli(*command, "--store", "t.json", cwd=tmp_path).stdout)
     rows = body if isinstance(body, list) else body["keys"]
     assert "issuer_source" not in rows[0]
@@ -156,6 +160,7 @@ def test_the_store_records_it_on_each_entry_and_there_is_one_record(migrated):
 def test_a_copy_or_a_move_keeps_the_refusal(profile, migrated, tmp_path_factory):
     other = tmp_path_factory.mktemp("elsewhere")
     shutil.copy(migrated / "new.json", other / "copied.json")
+    (other / "copied.json").chmod(0o600)
     shutil.move(migrated / "new.json", other / "moved.json")
     for name in ("copied.json", "moved.json"):
         store = rf.TrustStore.from_json(other / name)
@@ -229,6 +234,7 @@ def test_an_old_record_file_beside_a_store_cannot_weaken_anything(profile, migra
     """A candidate kept the record in that file, so the store beside it has no member saying so. It must not load as clean."""
     bare = {"entries": {"k": {"issuer": "acme", "public_key_pem": PEM, "status": "active"}}}
     (tmp_path / "s.json").write_text(json.dumps(bare))
+    (tmp_path / "s.json").chmod(0o600)
     side(tmp_path / "s.json").write_text('{"kind":"operator-declared","key_ids":["k"]}')
     with pytest.raises(TrustStoreError, match="pre-release"):
         rf.TrustStore.from_json(tmp_path / "s.json")
@@ -269,6 +275,7 @@ def test_a_symlinked_store_is_checked_at_the_real_path(migrated, tmp_path):
 
 def test_migration_will_not_run_beside_such_a_file(tmp_path):
     (tmp_path / "old.json").write_text(json.dumps({"keys": {"k": PEM}}))
+    (tmp_path / "old.json").chmod(0o600)
     side(tmp_path / "new.json").write_text("mine")
     out = cli(
         "trust",
@@ -330,6 +337,7 @@ def test_a_strict_policy_cannot_be_moved_onto_it(profile, migrated, tmp_path):
             {"entries": {"k": {"issuer": "acme", "public_key_pem": PEM, "status": "active"}}}
         )
     )
+    (tmp_path / "t.json").chmod(0o600)
     pol = strict(profile, rf.TrustStore.from_json(tmp_path / "t.json"), tmp_path)
     with pytest.raises(PolicyError, match="ISSUER_ENROLLMENT_UNAUTHENTICATED"):
         dataclasses.replace(pol, trust_store=rf.TrustStore.from_json(migrated / "new.json"))
@@ -492,6 +500,7 @@ def test_control_trust_add_keeps_working_and_nothing_calls_it_authenticated(prof
     (tmp_path / "s.json").write_text(
         json.dumps(report("3f2b1c4e-5a6d-4e7f-8091-a2b3c4d5e6f4").to_dict())
     )
+    (tmp_path / "s.json").chmod(0o600)
     v2 = cli(
         "verify", "-i", "s.json", "--trusted-keys", "t.json", "--profile", profile, *STRICT_KW, "--response-format", "v2",
         cwd=tmp_path,
@@ -509,6 +518,7 @@ def test_limit_deliberately_deleting_the_member_is_an_edit_of_local_state(profil
     doc = json.loads((migrated / "new.json").read_text())
     del doc["entries"]["k"]["issuer_source"]
     (migrated / "new.json").write_text(json.dumps(doc))
+    (migrated / "new.json").chmod(0o600)
     store = rf.TrustStore.from_json(migrated / "new.json")
     assert not store.issuer_declared
     assert verify(report(), strict(profile, store, migrated)).accepted

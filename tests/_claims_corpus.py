@@ -180,6 +180,7 @@ def run_cli(workdir: Path) -> dict[str, dict[str, Any]]:
             }
         )
     )
+    store_path.chmod(0o600)
     out: dict[str, dict[str, Any]] = {}
     for name in CLI_CASES:
         report = workdir / f"{name}.json"

@@ -325,6 +325,25 @@ EXPECTED_SKIPS: list[dict[str, object]] = [
         "note": "the test needs a non-root user; a root runner (a container) cannot run it",
     },
     {
+        "id": "root-ignores-modes",
+        "kind": "environment",
+        "reason": "^root ignores (file and )?directory modes$",
+        "nodeid": [
+            "tests/test_replay_storage_policy.py::test_an_existing_file_nobody_else_can_write_is_accepted_and_keeps_its_mode[0o400]",
+            "tests/test_revocation_cli_store_exit_codes.py::test_a_pin_directory_that_cannot_be_read_changes_nothing[enroll]",
+            "tests/test_revocation_cli_store_exit_codes.py::test_a_pin_directory_that_cannot_be_read_changes_nothing[rebaseline]",
+            "tests/test_revocation_cli_store_exit_codes.py::test_enroll_checks_the_pin_directory_before_it_writes_a_record",
+            "tests/test_revocation_cli_store_exit_codes.py::test_enroll_with_a_pin_directory_it_cannot_write_writes_nothing_and_can_be_retried",
+            "tests/test_revocation_cli_store_exit_codes.py::test_rebaseline_checks_the_pin_directory_before_it_touches_the_record",
+            "tests/test_revocation_cli_store_exit_codes.py::test_rebaseline_with_a_pin_directory_it_cannot_write_changes_nothing",
+            "tests/test_secure_profile_v1.py::test_a_floor_that_cannot_be_moved_counts_no_history",
+            "tests/test_trust_store_durability.py::test_directory_without_read_permission_is_refused_not_locked_around",
+        ],
+        "when": {"running_as_root": True},
+        "gate_ok": True,
+        "note": "the test needs a mode that denies access, and root is never denied; it runs for every other user",
+    },
+    {
         "id": "group-degeneracy",
         "kind": "environment",
         "reason": "^group degeneracy( at this size)?$",
@@ -558,4 +577,16 @@ SCOPES: dict[str, dict[str, object]] = {
 SCOPES["openfhe"] = {
     "description": "a [dev] install plus the pinned OpenFHE wheel on Linux x86_64 (ci.yml openfhe): no server extra, no TenSEAL",
     "exclude_modules": dict(SCOPES["release-gate"]["exclude_modules"]),  # type: ignore[call-overload]
+}
+
+
+# The umask lane (ci.yml job "umask") runs the whole suite under umask 002, a common default for Linux users. Files a
+# test creates are then group-writable unless it sets the mode, and a strict profile refuses those. The other jobs run
+# under the runner's umask 022, which hides a test that forgot to.
+SCOPES["umask"] = {
+    "description": "every security-tier test under umask 002 (ci.yml umask), with the server extra and without TenSEAL",
+    "exclude_modules": {
+        **{module: "needs TenSEAL (the fhe extra)" for module in TENSEAL_REQUIRED_MODULES},
+        "tests/test_gate_inventory.py": "needs every optional package to collect the whole suite",
+    },
 }

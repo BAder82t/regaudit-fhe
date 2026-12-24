@@ -353,6 +353,9 @@ def test_a_stated_shorter_history_on_a_migrated_file_is_taken_over(tmp_path):
     assert fresh(case(SqliteReplayCache(db), as_of=T0 + 4 * HOUR, now=T0 + 5 * HOUR))
 
 
+@pytest.mark.skipif(
+    hasattr(os, "geteuid") and os.geteuid() == 0, reason="root ignores file and directory modes"
+)
 def test_a_floor_that_cannot_be_moved_counts_no_history(tmp_path):
     db = tmp_path / "ro.db"
     assert stale(
@@ -450,6 +453,9 @@ def test_the_real_cli_has_the_profile(tmp_path):
     )  # fmt: skip
     (tmp_path / "r.json").write_text(json.dumps(env.to_dict()))
     (tmp_path / "t.json").write_text(json.dumps({"entries": {"k": ENTRY}}))
+    (tmp_path / "t.json").chmod(
+        0o600
+    )  # the profile refuses a store others can write, whatever the umask
     out = subprocess.run(
         [sys.executable, "-m", "regaudit_fhe.cli", "verify", "-i", "r.json", "--trusted-keys", "t.json",
          "--profile", "secure-v1", "--max-age-seconds", "3600", "--replay-mode", "record", "--replay-db", "x.db"],

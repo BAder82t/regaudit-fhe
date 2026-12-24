@@ -54,6 +54,7 @@ def _evil_layout(world: Path) -> Path:
     shutil.copy(world / "t.json", evil / "t.json")
     safe = world / "safe"
     safe.mkdir()
+    os.chmod(safe, 0o700)  # only ``evil`` is unsafe, whatever the umask
     (safe / "link").symlink_to(evil / "sub")
     os.chmod(evil, 0o777)  # noqa: S103 - the point of the test
     return safe
@@ -83,6 +84,8 @@ def test_a_rolled_back_store_is_not_reached_through_dotdot(world):
 
 def test_dotdot_in_a_safe_tree_still_works(world):
     (world / "plain" / "sub").mkdir(parents=True)
+    os.chmod(world / "plain", 0o700)
+    os.chmod(world / "plain" / "sub", 0o700)
     shutil.copy(world / "t.json", world / "plain" / "t.json")
     out, verdict = verify_cli(world, "trusted.json", store="plain/sub/../t.json")
     assert out.returncode == 0 and verdict["trust_status"] == "TRUSTED", out.stderr
@@ -611,6 +614,8 @@ def test_a_replay_path_with_dotdot_checks_and_uses_the_real_directory(world):
 
 def test_a_replay_path_with_dotdot_in_a_safe_tree_is_durable(world):
     (world / "plain" / "sub").mkdir(parents=True)
+    os.chmod(world / "plain", 0o700)
+    os.chmod(world / "plain" / "sub", 0o700)
     cache = SqliteReplayCache(world / "plain" / "sub" / ".." / "r.db", private_storage=True)
     assert cache.durable and (world / "plain" / "r.db").exists()
 

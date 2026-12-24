@@ -73,6 +73,7 @@ def signed(tmp_path: Path) -> Path:
             }
         )
     )
+    (tmp_path / "t.json").chmod(0o600)
     return tmp_path
 
 
@@ -103,6 +104,7 @@ def verify_keys():
 def test_cli_refused_report_in_v2_keeps_its_exit_code(signed):
     (signed / "empty.json").write_text(json.dumps({"entries": {"other": {
         "issuer": W.issuer, "public_key_pem": W.new.public_key_pem(), "status": "active"}}}))  # fmt: skip
+    (signed / "empty.json").chmod(0o600)
     out = cli(
         "verify",
         "-i",

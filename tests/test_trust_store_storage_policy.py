@@ -170,6 +170,7 @@ def test_a_sticky_directory_above_a_private_parent_is_accepted(world):
     box.mkdir(parents=True)
     os.chmod(box, 0o700)
     (box / "t.json").write_bytes((world / "t.json").read_bytes())
+    os.chmod(box / "t.json", 0o600)
     os.chmod(high, 0o1777)  # noqa: S103 - the point of the test
     out, verdict = verify_cli(world, "trusted.json", store="high/box/t.json")
     assert out.returncode == 0 and verdict["trust_status"] == "TRUSTED", out.stderr
@@ -256,6 +257,8 @@ def test_a_store_owned_by_another_account_is_refused_and_one_owned_by_root_is_no
 
 def test_a_store_of_another_account_is_refused_on_the_real_path(world, monkeypatch):
     real = os.geteuid()
+    if real == 0:
+        os.chown(world / "t.json", 2, -1)  # root is a trusted owner, so the file needs a third one
     monkeypatch.setattr(trust_module, "_store_location", lambda path: (None, str(path)))
     monkeypatch.setattr(os, "geteuid", lambda: real + 1)
     with pytest.raises(TrustStoreError, match="another account"):
@@ -264,6 +267,8 @@ def test_a_store_of_another_account_is_refused_on_the_real_path(world, monkeypat
 
 def test_a_directory_of_another_account_is_refused(world, monkeypatch):
     real = os.geteuid()
+    if real == 0:
+        os.chown(world, 2, -1)  # root is a trusted owner, so the directory needs a third one
     monkeypatch.setattr(os, "geteuid", lambda: real + 1)
     with pytest.raises(TrustStoreError, match="another account"):
         rf.TrustStore.from_json(world / "t.json", private_storage=True)
@@ -437,6 +442,8 @@ def test_an_acl_on_a_directory_higher_up_is_refused(world):
     box = high / "box"
     box.mkdir(parents=True)
     (box / "t.json").write_bytes((world / "t.json").read_bytes())
+    for path, bits in ((high, 0o700), (box, 0o700), (box / "t.json", 0o600)):
+        os.chmod(path, bits)  # only the ACL is unsafe, whatever the umask
     set_acl(high, "group:everyone allow add_file")
     out, _ = verify_cli(world, "trusted.json", store="high/box/t.json")
     assert out.returncode == 3 and "ACL" in out.stderr

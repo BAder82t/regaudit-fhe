@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -18,6 +19,10 @@ from regaudit_fhe.trust import ISSUER_PROVENANCE_SUFFIX, MAX_TRUST_STORE_BYTES
 
 from .test_revocation_tooling_and_cli import cli, op, verify_cli  # noqa: F401
 
+needs_non_root = pytest.mark.skipif(
+    hasattr(os, "geteuid") and os.geteuid() == 0, reason="root ignores file and directory modes"
+)
+
 
 def _missing(path: Path) -> None:
     assert not path.exists()
@@ -27,29 +32,35 @@ def _directory(path: Path) -> None:
     path.mkdir()
 
 
+def _write(path: Path, content: bytes) -> None:
+    """A store nobody else can write, whatever the umask: the test is about the content, not the mode."""
+    path.write_bytes(content)
+    path.chmod(0o600)
+
+
 def _malformed(path: Path) -> None:
-    path.write_text("{")
+    _write(path, b"{")
 
 
 def _not_utf8(path: Path) -> None:
-    path.write_bytes(b"\xff\xfe{}")
+    _write(path, b"\xff\xfe{}")
 
 
 def _duplicate_key(path: Path) -> None:
-    path.write_text('{"keys": {}, "keys": {}}')
+    _write(path, b'{"keys": {}, "keys": {}}')
 
 
 def _not_an_object(path: Path) -> None:
-    path.write_text("[]")
+    _write(path, b"[]")
 
 
 def _oversized(path: Path) -> None:
-    path.write_bytes(b" " * (MAX_TRUST_STORE_BYTES + 1))
+    _write(path, b" " * (MAX_TRUST_STORE_BYTES + 1))
 
 
 def _leftover_record(path: Path) -> None:
-    path.write_bytes((path.parent / "t.json").read_bytes())
-    path.with_name(path.name + ISSUER_PROVENANCE_SUFFIX).write_text("{}")
+    _write(path, (path.parent / "t.json").read_bytes())
+    _write(path.with_name(path.name + ISSUER_PROVENANCE_SUFFIX), b"{}")
 
 
 UNUSABLE = [
@@ -221,6 +232,7 @@ def test_rebaseline_on_a_group_writable_pin_file_changes_nothing(world):
     assert snapshot(cwd) == before
 
 
+@needs_non_root
 def test_rebaseline_with_a_pin_directory_it_cannot_write_changes_nothing(world, tmp_path_factory):
     cwd, fps = world
     box = tmp_path_factory.mktemp("pins")
@@ -291,6 +303,7 @@ def test_a_save_that_fails_removes_a_record_that_did_not_exist_before(world, mon
     assert not [p for p in (cwd / "empty-state").iterdir() if p.name != ".lock"]
 
 
+@needs_non_root
 def test_rebaseline_checks_the_pin_directory_before_it_touches_the_record(
     world, tmp_path_factory, monkeypatch
 ):
@@ -345,6 +358,7 @@ def _state_records(directory: Path) -> list[str]:
     return sorted(p.name for p in directory.glob("*.state"))
 
 
+@needs_non_root
 def test_enroll_with_a_pin_directory_it_cannot_write_writes_nothing_and_can_be_retried(
     world, tmp_path_factory
 ):
@@ -364,6 +378,7 @@ def test_enroll_with_a_pin_directory_it_cannot_write_writes_nothing_and_can_be_r
     assert json.loads((box / "pins.json").read_text())["pins"]["acme"]
 
 
+@needs_non_root
 def test_enroll_checks_the_pin_directory_before_it_writes_a_record(
     world, tmp_path_factory, monkeypatch
 ):
@@ -623,6 +638,7 @@ def test_ingest_refuses_a_store_others_can_write(world):
     assert snapshot(cwd) == before
 
 
+@needs_non_root
 @pytest.mark.parametrize("command", [enroll, rebaseline], ids=["enroll", "rebaseline"])
 def test_a_pin_directory_that_cannot_be_read_changes_nothing(world, tmp_path_factory, command):
     """Mode 0300: the new pin could be renamed into place, and then the directory could not be opened to sync it."""
