@@ -216,7 +216,7 @@ counts events in plaintext before encrypting.
 | Per-class quantile thresholds | no         | yes     | Calibration set output; published with the conformal procedure.     |
 | Number of classes `K`         | no         | yes     | Audit configuration.                                                |
 | Optional ``score_range`` normaliser | no   | yes     | A scalar bound on ``\|quantile − score\|`` that the auditor publishes alongside the calibration set. The ciphertext is rescaled by this factor before ``sign_poly_d3`` so the polynomial fires inside its accuracy band. |
-| `membership` bitmask          | decrypted  | yes     | The audit output, computed under encryption via ``sign_poly_d3``.   |
+| `membership` bitmask          | decrypted  | yes     | The audit output. What is decrypted is the smooth ``sign_poly_d3`` signal, one value per class, which reveals more about the score than the bit; it is compared with zero in plaintext. |
 | `set_size`                    | decrypted  | yes     | Cardinality of the prediction set.                                  |
 
 The slot-permutation that routes encrypted scores into matched class
@@ -248,10 +248,10 @@ oracle distance computed from the inputs in the same call.
 | `threshold`                   | no         | yes     | Regulatory rule.                                                    |
 | `pairwise_variance`           | decrypted  | yes     | The audit output. Per-pair squared differences are accumulated under encryption; the auditor decrypts the resulting variance vector and takes its mean. |
 | `breach`                      | decrypted  | yes     | Boolean breach decision.                                            |
-| `per_model_outputs`           | decrypted  | yes     | Mean-output-per-model summary. The function's RETURN VALUE is a single mean per model; per-row test-input data is discarded after the auditor's local mean. |
+| `per_model_outputs`           | decrypted  | yes     | Mean-output-per-model summary. The function's RETURN VALUE is a single mean per model; each model's per-row output vector is decrypted, averaged locally and discarded. |
 
-Per-row test-input data is encrypted during evaluation and only the variance
-vector and per-model summaries are decrypted. The decision is the decrypted mean
+Per-row test-input data is encrypted during evaluation. The per-row variance
+vector and each model's per-row output vector are decrypted. The decision is the decrypted mean
 compared with `threshold` in plaintext.
 
 ---

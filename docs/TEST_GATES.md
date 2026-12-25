@@ -77,11 +77,14 @@ nothing about the gate.
 
 | Scope | Used by | Requires | Claims the full suite |
 | --- | --- | --- | --- |
-| `full` | `ci.yml` jobs `test` and `server-floor` | all 68 security-tier modules (3063 test ids) and, with `REGAUDIT_REQUIRE_TENSEAL=1`, the 7 TenSEAL-tier modules (152 ids); every one of the 106 test modules in the inventory must also be collected | yes |
-| `sdist` | `release-build.yml`, the sdist test run against the installed wheel | the same, minus `tests/test_gate_workflows.py` (an sdist has no workflows) and `tests/test_gate_inventory.py` (needs every optional package): 3053 security ids | no |
-| `release-gate` | `ci.yml` job `release-gate`, which installs only `[dev]` | 49 security-tier modules (2027 ids). The modules that need the server extra (fastapi, uvicorn), TenSEAL, or the full set of packages are left out, 26 in all, each with its reason in `SCOPES` | no |
-| `openfhe` | `ci.yml` job `openfhe`: `[dev]` plus the pinned OpenFHE wheel, Linux x86_64, Python 3.12 | the same 49 security-tier modules as `release-gate` (2027 ids); `tests/test_openfhe_backend.py` is optional in the gate, so the job's last step requires it to have run, passed all 10 tests and skipped none | no |
+| `full` | `ci.yml` jobs `test` and `server-floor` | every security-tier module and, with `REGAUDIT_REQUIRE_TENSEAL=1`, every TenSEAL-tier module; every test module in the inventory must also be collected | yes |
+| `sdist` | `release-build.yml`, the sdist test run against the installed wheel | the same, minus `tests/test_gate_workflows.py` (an sdist has no workflows) and `tests/test_gate_inventory.py` (needs every optional package) | no |
+| `release-gate` | `ci.yml` job `release-gate`, which installs only `[dev]` | the security-tier modules that run on a `[dev]` install. The modules that need the server extra (fastapi, uvicorn), TenSEAL, or the full set of packages are left out, each with its reason in `SCOPES` | no |
+| `openfhe` | `ci.yml` job `openfhe`: `[dev]` plus the pinned OpenFHE wheel, Linux x86_64, Python 3.12 | the same security-tier modules as `release-gate`; `tests/test_openfhe_backend.py` is optional in the gate, so the job's last step requires it to have run, passed all 10 tests and skipped none | no |
 | `umask` | `ci.yml` job `umask`: `[dev,server]`, Linux, Python 3.12, `umask 002` | every security-tier module except `tests/test_gate_inventory.py`; the TenSEAL-tier modules are left out. The other jobs run under 022 and cannot show that a test depends on it | no |
+
+The exact modules and test ids of each scope are in `tests/_gate_inventory.json`. This page gives no counts because they
+change with almost every test added.
 
 A module a partial scope leaves out is optional in that run: its tests are not required and their skips are not
 violations. What those tests check is not covered by that run. The `release-gate` job therefore does not exercise
@@ -104,6 +107,7 @@ gate.
 | ci.yml | openfhe | openfhe | yes |
 | ci.yml | test (matrix) | full | yes |
 | ci.yml | server-floor | full | yes |
+| ci.yml | umask | umask | yes |
 | release-build.yml | smoke (sdist test run) | sdist | yes |
 | portal.yml | portal, launcher-macos, launcher-native-macos | not this gate | no, separate suite |
 

@@ -245,8 +245,13 @@ def c_index_encrypted(
         A - B + C - D = S3 .
 
     The concordant count is ``A``; the comparable count is
-    ``A + B = (E + S1) / 2``. Per-row PHI never leaves the encrypted
-    domain.
+    ``A + B = (E + S1) / 2``.
+
+    What stays plaintext: normalisation (mean and span of ``risk`` and
+    ``time``) and ``E`` are computed from the plaintext inputs, and the
+    three aggregates are decrypted with the key held in ``ctx``. The
+    process that calls this function therefore sees the per-row inputs
+    and the result; only the circuit between them runs on ciphertexts.
 
     Depth:
       - mm_pt all-pairs (risk, time, event): 1 level.
@@ -353,9 +358,11 @@ def conformal_encrypted(
     roughly ``[-1, +1]``, decrypts the membership signal vector,
     and converts to a {0, 1} bitmask plaintext-side.
 
-    Per-class non-conformity scores never leave the encrypted
-    domain. Only the per-class membership bit (the audit output) is
-    decrypted.
+    What is decrypted is the smooth signal, one value per class, not
+    just the membership bit; it depends on the score, so it reveals more
+    than the bit does. The calling process also sees the scores: it
+    encrypts them, and derives ``score_range`` from them when none is
+    given.
 
     Depth:
       - sub between encrypted scores and plaintext quantiles: 0 levels.
@@ -428,13 +435,13 @@ def disagreement_encrypted(
     Test inputs are encrypted. Each of the ``M`` model surrogates is a
     public deg-3 polynomial evaluated under encryption against the
     same input vector. Pairwise squared differences between model
-    outputs are accumulated encrypted, averaged, and cross-slot
-    summed. Only one decryption occurs at the end of the circuit:
-    the aggregated variance scalar (the audit output). Per-model
-    summary outputs are computed via encrypted ``sum_all`` and a
-    single decryption per model, never via per-row plaintext access.
+    outputs are accumulated and averaged encrypted.
 
-    Per-row test-input data never leaves the encrypted domain.
+    What is decrypted: the per-row variance vector, once, and each
+    model's per-row output vector, once per model (``M + 1`` decryptions
+    in total). Both are averaged in plaintext, and only the averages are
+    returned. The calling process also sees ``test_input``, which it
+    encrypts itself.
     """
     M = len(model_polynomials)
     if M < 3:
