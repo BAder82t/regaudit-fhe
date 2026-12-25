@@ -22,7 +22,9 @@ _FRACTION = re.compile(r"\.(\d{1,6})")
 
 def parse_rfc3339(value: str) -> datetime:
     """Parse a strict RFC 3339 timestamp; it must carry a UTC offset."""
-    if not isinstance(value, str) or not _RFC3339.fullmatch(value):
+    if not isinstance(value, str):  # not quoted: it can be nested too deeply to print
+        raise ValueError("not an RFC 3339 timestamp: not text")
+    if not _RFC3339.fullmatch(value):
         raise ValueError(f"not an RFC 3339 timestamp: {value!r}")
     text = value[:-1] + "+00:00" if value[-1] in "Zz" else value
     text = text.replace("t", "T", 1)

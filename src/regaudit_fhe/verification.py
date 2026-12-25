@@ -635,16 +635,17 @@ def verify(
     view: AiRunV2View | None = None
     # Each step below that reads the report handles what a field of the wrong type does to it. Any other exception is a
     # mistake in the policy, the trust store or the replay store, and must stay visible.
+    # The strict check comes first, and the size of the whole report counts in every profile.
     malformed = (
-        _is_unreadable_object(env) if policy.profile == "development" else _is_untrusted_object(env)
-    )
+        policy.profile != "development" and _is_untrusted_object(env)
+    ) or _is_unreadable_object(env)
     if isinstance(env, AiRunStatementV2):
         if store is None:
             raise VerificationUnavailable(
                 "an ai_run v2 statement carries no key: verifying it needs a trust store"
             )
         # In every profile: the fields are read again from the signed bytes, so a hand-built object has no say.
-        malformed = _is_untrusted_object(env)
+        malformed = malformed or _is_untrusted_object(env)
         if not malformed:
             try:
                 view = statement_view(env)
@@ -889,13 +890,12 @@ def verify(
         block("LEGACY_V1_FORMAT")
     audience = src.audience if isinstance(src, AuditEnvelopeV2 | AiRunV2View) else None
     if audience is not None:
+        # A list of names. Text would match on any part of it.
+        names = isinstance(audience, list | tuple) and all(isinstance(n, str) for n in audience)
+        if not names:
+            block("MALFORMED_ENVELOPE")
         if policy.verifier_id is not None:
-            try:
-                named = policy.verifier_id in audience
-            except TypeError:  # bytes hold no names
-                named = False
-                block("MALFORMED_ENVELOPE")
-            if not named:
+            if not names or policy.verifier_id not in audience:
                 block("AUDIENCE_MISMATCH")
         elif policy.profile != "development":
             block("AUDIENCE_MISMATCH")

@@ -504,6 +504,78 @@ def test_an_audience_that_is_not_a_list_is_refused(value, profile, signer, store
     assert not result.accepted and "MALFORMED_ENVELOPE" in result.blocking_reasons
 
 
+@pytest.mark.parametrize("profile", PROFILES)
+@pytest.mark.parametrize(
+    "value",
+    [[np.arange(3)], [np.zeros(0)], [np.zeros((2, 2)), "buyer"], ["x", [np.arange(2)]]],
+    ids=["array", "empty", "before-the-name", "deeper"],
+)
+def test_an_audience_that_holds_an_array_is_refused(value, profile, signer, both, tmp_path):
+    """Comparing an array with text gives an array, which is neither true nor false."""
+    env = dataclasses.replace(_accepted_report(AuditEnvelopeV2, signer), audience=value)
+    assert not verify(env, _policy(profile, both, tmp_path)).accepted
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+@pytest.mark.parametrize(
+    "value",
+    ["buyer", "not-buyer-x", {"buyer": 1}, ["buyer", 5], [["buyer"]], 5],
+    ids=["name", "part-of-a-name", "dict", "number-inside", "list-inside", "number"],
+)
+def test_a_signed_audience_that_is_not_a_list_of_names_is_refused(
+    value, profile, signer, both, tmp_path
+):
+    """Text matched on any part of it, so a report for not-buyer-x was accepted by buyer."""
+    good = _accepted_report(AuditEnvelopeV2, signer)
+    policy = _policy(profile, both, tmp_path)
+    if value != 5:  # a number cannot be signed as an audience
+        good = _signed_again(dataclasses.replace(good, audience=value), signer)
+        assert verify(good, policy).integrity_valid
+        nobody = VerificationPolicy(trust_store=both, now=lambda: NOW)  # does not check for whom
+        assert verify(good, nobody).blocking_reasons == ("MALFORMED_ENVELOPE",)
+    else:
+        good = dataclasses.replace(good, audience=value)
+    result = verify(good, policy)
+    assert not result.accepted
+    assert {"MALFORMED_ENVELOPE", "AUDIENCE_MISMATCH"} <= set(result.blocking_reasons)
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+@pytest.mark.parametrize(
+    "value, accepted",
+    [(["buyer"], True), (("other", "buyer"), True), (["not-buyer-x"], False), ([], False)],
+)
+def test_an_audience_names_a_verifier_only_in_full(
+    value, accepted, profile, signer, both, tmp_path
+):
+    env = dataclasses.replace(_accepted_report(AuditEnvelopeV2, signer), audience=list(value))
+    env = _signed_again(env, signer)
+    if isinstance(value, tuple) and profile == "development":
+        env.audience = value  # the strict profiles take only what a JSON parser makes
+    result = verify(env, _policy(profile, both, tmp_path))
+    assert result.accepted is accepted
+    assert result.blocking_reasons == (() if accepted else ("AUDIENCE_MISMATCH",))
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+def test_the_size_limit_is_for_the_whole_report_in_every_profile(profile, signer, both, tmp_path):
+    """Two fields that are each under the limit and together over it, in a report that is signed as it stands."""
+    policy = _policy(profile, both, tmp_path)
+    good = _accepted_report(AuditEnvelopeV2, signer)
+    for length, accepted in ((MAX_INPUT_BYTES, True), (2 * MAX_INPUT_BYTES + 1, False)):
+        text = {"x": "s" * length}
+        env = _signed_again(dataclasses.replace(good, parameter_set=text, dp=text), signer)
+        result = verify(env, policy)
+        assert result.accepted is accepted
+        assert accepted or result.blocking_reasons == ("MALFORMED_ENVELOPE",)
+
+
+@pytest.mark.parametrize("depth", [3, 500, 900])
+def test_an_issue_time_that_is_not_text_is_never_quoted(depth):
+    with pytest.raises(ValueError, match="^not an RFC 3339 timestamp: not text$"):
+        rfc3339.parse_rfc3339(_nested(depth))  # type: ignore[arg-type]
+
+
 @pytest.mark.parametrize("field", ["result", "parameter_set", "dp"])
 @pytest.mark.parametrize("cls", [AuditEnvelope, AuditEnvelopeV2])
 def test_a_deeply_nested_object_is_refused_by_verify(cls, field, signer, store):
@@ -638,6 +710,9 @@ def test_plain_values_that_to_dict_converts_are_still_read(signer, both):
         np.zeros((5, 0)),
         np.arange(10).reshape(2, 5, 1),
         np.array([True, False]),
+        np.array(5),
+        np.array(0.5),
+        np.array(True),
     ],
 )
 def test_the_measured_size_is_never_above_the_real_one(value):
@@ -700,7 +775,6 @@ def _signed_again(env: Any, signer: rf.Signer) -> Any:
         (AuditEnvelopeV2, {"parameter_set_hash": None}, {}),
         (AuditEnvelopeV2, {"deployment_id": 5}, {}),
         (AuditEnvelopeV2, {"audit_run_id": None}, {}),
-        (AuditEnvelopeV2, {"audience": "buyer"}, {}),
         (AuditEnvelopeV2, {}, {"signature_alg": 5}),
         (AuditEnvelopeV2, {}, {"key_id": 5}),
     ],

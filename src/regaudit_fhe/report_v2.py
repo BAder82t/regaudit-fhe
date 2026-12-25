@@ -721,6 +721,8 @@ def _measure_array(shape: tuple[int, ...], item: int) -> int:
 
     ``tolist`` makes a list for every row of every dimension, also when all of them are empty.
     """
+    if not shape:
+        return item  # one number, not a list
     size, count = 0, 1
     for length in shape:
         size = _bounded(size + count)
