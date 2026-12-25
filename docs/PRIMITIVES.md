@@ -48,8 +48,8 @@ alone detects accidental change only, because anyone can recompute it.
 | `ew1_cdsf`    | `audit_drift`             | 1                            | 2                        | EU AI Act Art. 15/72, FDA SaMD PCCP, Basel III workflows.                |
 | `ecmd_jps`    | `audit_disagreement`      | 5                            | 5                        | SR 26-2 and OCC Bulletin 2026-13, EU AI Act Art. 15/72, FDA SaMD PCCP workflows. |
 
-Default reports still sign
-older labels such as `OCC_SR_11_7` and `COLORADO_AI_ACT` from `REGULATION_MAP`.
+A report names no regulation unless the caller passes `regulations=`. `REGULATION_MAP` holds suggested labels, and some of
+them are old, such as `OCC_SR_11_7` and `COLORADO_AI_ACT`. Reports signed by 0.2.1 and earlier carry these labels by default.
 
 > **"Spec depth" is a design budget, not a measurement.** It is the
 > multiplicative depth each primitive is *allowed* to consume in the

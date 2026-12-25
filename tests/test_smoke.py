@@ -157,23 +157,30 @@ def test_envelope_roundtrip_passes_receipt_check():
     assert rf.verify_receipt(parsed) is False
 
 
-def test_envelope_carries_correct_regulations_per_primitive():
-    cases = [
-        (
-            "fairness",
-            rf.audit_fairness(
-                np.array([1.0, 0.0]),
-                np.array([1.0, 0.0]),
-                np.array([1.0, 0.0]),
-                np.array([0.0, 1.0]),
-            ),
-        ),
-        ("drift", rf.audit_drift(np.array([1.0, 2.0]), np.array([1.0, 2.0]))),
-        ("calibration", rf.audit_calibration(np.array([0.1, 0.4]), np.array([0.5, 0.5]))),
-    ]
-    for primitive, report in cases:
-        env = rf.envelope(primitive, report)
-        assert env.regulations == rf.REGULATION_MAP[primitive]
+def _one_report_per_primitive():
+    v = np.array([1.0, 0.0])
+    return {
+        "fairness": rf.audit_fairness(v, v, v, 1.0 - v),
+        "drift": rf.audit_drift(np.array([1.0, 2.0]), np.array([1.0, 2.0])),
+        "calibration": rf.audit_calibration(np.array([0.1, 0.4]), np.array([0.5, 0.5])),
+    }
+
+
+@pytest.mark.parametrize("fmt", ["v1", "v2"])
+def test_a_report_names_no_regulation_unless_the_caller_does(fmt):
+    signer = rf.Signer.generate(issuer="acme", key_id="acme-1")
+
+    def sign(primitive, report, **kw):
+        if fmt == "v1":
+            return rf.envelope(primitive, report, signer=signer, **kw)
+        return rf.envelope_v2(primitive, report, signer=signer, deployment_id="dep-1", **kw)
+
+    for primitive, report in _one_report_per_primitive().items():
+        assert sign(primitive, report).to_dict()["regulations"] == []
+        assert sign(primitive, report, regulations=None).to_dict()["regulations"] == []
+        # The caller can still name them, from the published map or in their own words.
+        for chosen in (rf.REGULATION_MAP[primitive], ["MY_LABEL"], []):
+            assert sign(primitive, report, regulations=chosen).to_dict()["regulations"] == chosen
 
 
 def test_depth_budget_respected_on_all_primitives():
