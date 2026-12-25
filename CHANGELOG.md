@@ -19,7 +19,7 @@ Changes after 0.3.0. Report formats, signed fields and canonicalisation are unch
 - `verify` refuses a report object with a value of the wrong type in a field, such as a number where a list belongs, with `MALFORMED_ENVELOPE`. It used to raise `TypeError`, `ValueError` or `RecursionError`.
 - `parse_policy` raises `PolicyFormatError` for a policy given as a Python dict whose field names are not strings.
 - Error messages that quote a report or a policy are at most 2,000 characters. A long field name could make one almost as large as the report.
-- A small Python value that holds the same list many times can no longer keep the strict parser or `verify` busy. Each list is read once, and its size counts every time it is used. Reports read from text or a file could not do this.
+- A small Python value that holds the same list many times can no longer keep the strict parser or `verify` busy. Its size counts every time it is used, and it is measured before it is read or copied. This includes the timestamps of an `ai_run` v2 statement. Reports read from text or a file could not do this.
 
 ## 0.3.0 — unreleased
 

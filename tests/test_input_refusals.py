@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import collections
 import dataclasses
+import itertools
 import json
 import threading
 import time
@@ -568,6 +569,71 @@ def test_the_size_limit_is_for_the_whole_report_in_every_profile(profile, signer
         result = verify(env, policy)
         assert result.accepted is accepted
         assert accepted or result.blocking_reasons == ("MALFORMED_ENVELOPE",)
+
+
+def _statement(signer: rf.Signer) -> AiRunStatementV2:
+    """An ``ai_run`` v2 statement that every profile accepts."""
+    return ai_run_statement_v2(
+        signer=signer,
+        deployment_id="lab-prod",
+        issued_at=ISSUED,
+        audience=["buyer"],
+        subject={"name": "model-x", "digest": {"sha256": MODEL}},
+        inputs=[
+            {
+                "role": "evaluation_dataset",
+                "resource": {"name": "holdout", "digest": {"sha256": DATA}},
+            }
+        ],
+        claims=[_claim(0.93, "fraction", "holdout")],
+    )
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+def test_the_size_limit_is_for_the_whole_statement_in_every_profile(
+    profile, signer, both, tmp_path
+):
+    """Timestamp entries that are each under the limit and together over it."""
+    policy = _policy(profile, both, tmp_path)
+    good = _statement(signer)
+    assert verify(good, policy).accepted
+    entry = {"issuer": "tsa", "tokenB64": "AAAA" * 1_000_000, "issuedAt": ISSUED.isoformat()}
+    for count, accepted in ((1, True), (5, False)):
+        built = dataclasses.replace(good, timestamps=tuple(dict(entry) for _ in range(count)))
+        result = verify(built, policy)
+        assert result.accepted is accepted
+        assert accepted or result.blocking_reasons == ("MALFORMED_ENVELOPE",)
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+@pytest.mark.parametrize("make", [lambda d: (d,) * 100_000, itertools.repeat], ids=["many", "ever"])
+def test_a_timestamp_entry_that_is_repeated_is_refused_before_it_is_read(
+    make, profile, signer, both, tmp_path
+):
+    """Each use of the same large entry was walked, or copied, again."""
+    policy = _policy(profile, both, tmp_path)
+    timestamps = make({f"k{i}": 0 for i in range(10_000)})
+    built = dataclasses.replace(_statement(signer), timestamps=timestamps)
+    before = time.process_time()
+    assert verify(built, policy).blocking_reasons == ("MALFORMED_ENVELOPE",)
+    assert verify_trusted(built, both, policy=policy).reasons == ("MALFORMED_REPORT",)
+    assert evaluate_evidence(built, both, BUYER, now=NOW).reasons == ("NOT_TRUSTED",)
+    assert time.process_time() - before < 2
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["buyer", "not-buyer-x", {"buyer": 1}, ["buyer", 5]],
+    ids=["name", "part", "dict", "in"],
+)
+def test_a_self_signed_audience_that_is_not_a_list_of_names_is_invalid(value, signer):
+    policy = VerificationPolicy(allow_self_signed=True, now=lambda: NOW)
+    good = _signed_again(_accepted_report(AuditEnvelopeV2, signer), signer)
+    assert verify(good, policy).trust_status == "SELF_SIGNED_ONLY"
+    env = _signed_again(dataclasses.replace(good, audience=value), signer)
+    result = verify(env, policy)
+    assert result.trust_status == "INVALID" and not result.accepted
+    assert result.blocking_reasons == ("MALFORMED_ENVELOPE",)
 
 
 @pytest.mark.parametrize("depth", [3, 500, 900])

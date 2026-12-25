@@ -38,7 +38,13 @@ from ._keys import spki_fingerprint
 from ._provenance import CONTRADICTION, UNVERIFIABLE
 from ._provenance import check_provenance as _check_provenance
 from ._time import parse_rfc3339
-from .ai_run_v2 import AiRunStatementV2, AiRunV2View, statement_view, verify_statement_signature
+from .ai_run_v2 import (
+    MAX_TIMESTAMPS,
+    AiRunStatementV2,
+    AiRunV2View,
+    statement_view,
+    verify_statement_signature,
+)
 from .canonical import CanonicalError, decode_canonical_b64
 from .replay import (
     SCOPE_LOCAL_PERSISTENT,
@@ -521,7 +527,8 @@ def _is_untrusted_statement(env: AiRunStatementV2) -> bool:
         return True
     if type(env.keyid) is not str or type(env.payload_type) is not str:
         return True
-    if type(env.timestamps) is not tuple:
+    # The count first: an entry that is used many times would be walked each time.
+    if type(env.timestamps) is not tuple or len(env.timestamps) > MAX_TIMESTAMPS:
         return True
     try:
         for item in env.timestamps:
@@ -771,6 +778,13 @@ def verify(
     except TypeError:
         regulations = ()
         block("MALFORMED_ENVELOPE")
+    # A list of names. Text would match on any part of it.
+    audience = src.audience if isinstance(src, AuditEnvelopeV2 | AiRunV2View) else None
+    audience_is_names = isinstance(audience, list | tuple) and all(
+        isinstance(name, str) for name in audience
+    )
+    if audience is not None and not audience_is_names:
+        block("MALFORMED_ENVELOPE")
     base: dict[str, Any] = {
         "policy_id": policy.policy_id,
         "format": fmt,
@@ -888,14 +902,9 @@ def verify(
     # ----- format, audience, freshness ---------------------------------------
     if not v2 and not policy.legacy_v1_allowed:
         block("LEGACY_V1_FORMAT")
-    audience = src.audience if isinstance(src, AuditEnvelopeV2 | AiRunV2View) else None
     if audience is not None:
-        # A list of names. Text would match on any part of it.
-        names = isinstance(audience, list | tuple) and all(isinstance(n, str) for n in audience)
-        if not names:
-            block("MALFORMED_ENVELOPE")
         if policy.verifier_id is not None:
-            if not names or policy.verifier_id not in audience:
+            if not audience_is_names or policy.verifier_id not in audience:
                 block("AUDIENCE_MISMATCH")
         elif policy.profile != "development":
             block("AUDIENCE_MISMATCH")

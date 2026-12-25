@@ -34,6 +34,7 @@ from .canonical import CanonicalError, loads_strict
 from .report_v2 import (
     AuditEnvelopeV2,
     EnvelopeFormatError,
+    _measure_size,
     assert_object_size,
     parse_envelope_strict,
 )
@@ -107,7 +108,9 @@ def parse_report_strict(
 def _parse(report: Any) -> AuditEnvelope | AuditEnvelopeV2 | AiRunStatementV2:
     source = report
     if isinstance(report, AiRunStatementV2):
-        # Read once. Its to_dict copies nothing that is nested, so the parser's own size check is enough.
+        # Only the timestamps are copied each time they are used. Everything else is read once, by to_dict, and measured
+        # by the parser.
+        _measure_size(report.timestamps, {})
         return parse_ai_run_v2(report.to_dict())
     if isinstance(report, AuditEnvelope | AuditEnvelopeV2):
         assert_object_size(report)  # before to_dict, which copies some fields path by path
