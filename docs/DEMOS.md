@@ -1,6 +1,6 @@
 # Demonstrations
 
-Each animation is drawn from a real run of the published regaudit-fhe 0.2.1 on synthetic data. The companies, applicants and models in them are made up. If your system asks for reduced motion you see a still image instead.
+The first four animations are drawn from real runs of the published regaudit-fhe 0.2.1 on synthetic data. The companies, applicants and models in them are made up. The last two are diagrams of the design and the roadmap. If your system asks for reduced motion you see a still image instead.
 
 A valid signature shows who signed a report and that it was not changed. It does not show that the numbers are true or that a model is fair, and it does not make anything compliant.
 
@@ -47,5 +47,27 @@ Six audit primitives, one verifiable format. Each result is a signed report. A m
 Fairness metrics computed on encrypted decisions with the experimental CKKS backend of regaudit-fhe 0.2.1. One process holds the key in this run.
 
 [Video (MP4)](https://github.com/BAder82t/regaudit-fhe/releases/download/media-2026-12-25/confidential.mp4)
+
+## How the pieces fit
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="https://github.com/BAder82t/regaudit-fhe/releases/download/media-2026-12-25-2/architecture-wide.png">
+  <img src="https://github.com/BAder82t/regaudit-fhe/releases/download/media-2026-12-25-2/architecture.gif" width="960" alt="Animated diagram: model and evaluation inputs feed six audit primitives, with an experimental CKKS path. Results become a report.v2 evidence document signed with Ed25519. The verifier checks it against the buyer's trust store, then the buyer's acceptance policy, which is in development, decides. The portal uses the same verifier. Each box is marked released, in development or experimental. A separate band lists what is in no release: in-toto statements in DSSE envelopes, merged on master, and Cosign interoperability and post-quantum signatures, not implemented.">
+</picture>
+
+Evidence in, a decision out. Every link in the diagram was checked against a file and line in the source at commit `287f84d`. Parts marked "dev" are on `master` and are not in a release.
+
+[Video (MP4)](https://github.com/BAder82t/regaudit-fhe/releases/download/media-2026-12-25-2/architecture.mp4)
+
+## Where it could go next
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="https://github.com/BAder82t/regaudit-fhe/releases/download/media-2026-12-25-2/roadmap-wide.png">
+  <img src="https://github.com/BAder82t/regaudit-fhe/releases/download/media-2026-12-25-2/roadmap.gif" width="960" alt="Animated diagram labelled Proposed architecture, not in any release. In the centre, regaudit-fhe today: released 0.2.1, with the acceptance policy in development. Dashed boxes marked proposed: MLflow, Fairlearn and Evidently as sources of evidence, and Encompute for confidential evaluation with data holder and evaluator as separate parties. On the output side, marked future: in-toto statements in DSSE, merged on master and unreleased, and Cosign interoperability and post-quantum signatures, not implemented.">
+</picture>
+
+A roadmap, not a release. The integrations are proposals and none of them is implemented. The in-toto/DSSE format is on `master` and is not in a release.
+
+[Video (MP4)](https://github.com/BAder82t/regaudit-fhe/releases/download/media-2026-12-25-2/roadmap.mp4)
 
 To run the same steps yourself, start with the [walkthrough](WALKTHROUGH.md). The limits of the encrypted backend are in [Primitives](PRIMITIVES.md).
