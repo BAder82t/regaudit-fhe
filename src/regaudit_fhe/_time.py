@@ -9,10 +9,11 @@ from datetime import datetime
 # "Z"/"z" or +hh:mm / -hh:mm offset. Basic format, space separators, offsets
 # with seconds and sub-microsecond fractions are not accepted. The hour is 00 to 23: from
 # Python 3.14, fromisoformat reads "24:00:00" as midnight of the next day, and a report
-# must not get another verdict on another Python version.
+# must not get another verdict on another Python version. The offset is at most 23:59, with
+# minutes 00 to 59: fromisoformat reads "+00:99" as one hour and 39 minutes.
 _RFC3339 = re.compile(  # fullmatch: "$" with match would accept a final "\n"
     r"(\d{4})-(\d{2})-(\d{2})[Tt]([01]\d|2[0-3]):(\d{2}):(\d{2})(\.\d{1,6})?"
-    r"([Zz]|[+-]\d{2}:\d{2})"
+    r"([Zz]|[+-]([01]\d|2[0-3]):[0-5]\d)"
 )
 
 

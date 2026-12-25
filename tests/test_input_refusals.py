@@ -5,12 +5,15 @@ Each case is run for the report formats it applies to. Synthetic keys and values
 
 from __future__ import annotations
 
+import collections
 import dataclasses
 import json
 import time
+from collections.abc import Iterator, Mapping
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+import numpy as np
 import pytest
 
 import regaudit_fhe as rf
@@ -21,7 +24,12 @@ from regaudit_fhe.ai_run_v2 import AiRunStatementV2, ai_run_statement_v2, parse_
 from regaudit_fhe.canonical import MAX_INPUT_BYTES, CanonicalError, loads_strict
 from regaudit_fhe.evidence_policy import PolicyFormatError, evaluate_evidence, parse_policy
 from regaudit_fhe.replay import SqliteReplayCache
-from regaudit_fhe.report_v2 import AuditEnvelopeV2, EnvelopeFormatError, parse_envelope_strict
+from regaudit_fhe.report_v2 import (
+    AuditEnvelopeV2,
+    EnvelopeFormatError,
+    assert_object_size,
+    parse_envelope_strict,
+)
 from regaudit_fhe.reports import AuditEnvelope
 from regaudit_fhe.trust import TrustStore
 from regaudit_fhe.trusted import verify_trusted
@@ -142,6 +150,23 @@ def test_hour_24_is_refused_on_every_python_version(rest):
     with pytest.raises(ValueError, match="not an RFC 3339 timestamp"):
         rfc3339.parse_rfc3339("2026-12-01T24:00:00" + rest)
     assert rfc3339.parse_rfc3339("2026-12-01T23:59:59" + rest).hour == 23
+
+
+@pytest.mark.parametrize("sign", "+-")
+@pytest.mark.parametrize("offset", ["00:60", "00:99", "05:60", "14:75", "23:60", "24:00", "99:00"])
+def test_an_impossible_utc_offset_is_refused(offset, sign, signer, store):
+    """Python reads +00:99 as one hour and 39 minutes. No clock has an offset with more than 59 minutes."""
+    text = f"2026-12-01T12:00:00{sign}{offset}"
+    with pytest.raises(ValueError, match="not an RFC 3339 timestamp"):
+        rfc3339.parse_rfc3339(text)
+    document = {**_good("v1", signer).to_dict(), "issued_at": text}
+    assert verify_trusted(document, store).reasons == ("MALFORMED_REPORT",)
+
+
+@pytest.mark.parametrize("offset", ["+00:00", "-00:00", "+05:45", "-03:30", "+14:00", "+23:59"])
+def test_a_possible_utc_offset_is_still_read(offset):
+    text = "2026-12-01T12:00:00" + offset
+    assert rfc3339.parse_rfc3339(text) == datetime.fromisoformat(text)
 
 
 def test_hour_24_never_reaches_the_standard_library(monkeypatch):
@@ -363,3 +388,168 @@ def test_a_mapping_that_is_not_a_dict_is_refused(signer, store):
     )
     with pytest.raises(EnvelopeFormatError):
         parse_envelope_strict(Odd(_good("v1", signer).to_dict()))
+
+
+# --- objects given straight to verify() -------------------------------------------------------------------
+
+
+def _policy(profile: str, store: TrustStore, tmp_path: Any, **extra: Any) -> VerificationPolicy:
+    return VerificationPolicy(
+        profile=profile,
+        trust_store=store,
+        verifier_id="buyer",
+        max_age=timedelta(days=30),
+        replay_cache=SqliteReplayCache(tmp_path / "replay.sqlite"),
+        replay_mode="check",
+        now=lambda: NOW,
+        **extra,
+    )
+
+
+def _object(cls: type, signer: rf.Signer, **changes: Any) -> Any:
+    env = _good("v1", signer)
+    values = {f.name: getattr(env, f.name, None) for f in dataclasses.fields(cls)}
+    return cls(**{**values, **changes})
+
+
+def _nested(depth: int) -> list[Any]:
+    out: list[Any] = []
+    for _ in range(depth):
+        out = [out]
+    return out
+
+
+PROFILES = ["development", "confidential", "high-assurance", "secure-v1"]
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+@pytest.mark.parametrize("value", [None, 5, 1.5], ids=["none", "int", "float"])
+@pytest.mark.parametrize("cls", [AuditEnvelope, AuditEnvelopeV2])
+def test_every_field_of_the_wrong_type_is_refused_by_verify(
+    cls, value, profile, signer, store, tmp_path
+):
+    policy = _policy(profile, store, tmp_path)
+    for field in dataclasses.fields(cls):
+        result = verify(_object(cls, signer, **{field.name: value}), policy)
+        # None says the same as leaving an optional field out, and None or [] that there are no timestamps.
+        optional = value is None and (field.default is None or field.name == "timestamps")
+        assert optional or not result.accepted, field.name
+        if field.name == "regulations":
+            assert result.blocking_reasons == ("MALFORMED_ENVELOPE",), field.name
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+def test_an_audience_that_is_not_a_list_is_refused(profile, signer, store, tmp_path):
+    env = _object(AuditEnvelopeV2, signer, audience=5)
+    result = verify(env, _policy(profile, store, tmp_path))
+    assert not result.accepted and "MALFORMED_ENVELOPE" in result.blocking_reasons
+
+
+@pytest.mark.parametrize("field", ["result", "parameter_set", "dp"])
+@pytest.mark.parametrize("cls", [AuditEnvelope, AuditEnvelopeV2])
+def test_a_deeply_nested_object_is_refused_by_verify(cls, field, signer, store):
+    for depth in (100, 300, 400, 500, 900, 5000):
+        env = _object(cls, signer, **{field: {"x": _nested(depth)}})
+        result = verify(env, VerificationPolicy(trust_store=store, now=lambda: NOW))
+        assert not result.accepted, depth
+
+
+@pytest.mark.parametrize("field", ["issuer", "public_key_fingerprint", "deployment_id"])
+@pytest.mark.parametrize("value", [np.arange(3), ["x"], {"x": 1}], ids=["array", "list", "dict"])
+def test_a_container_where_text_belongs_is_refused_by_verify(field, value, signer):
+    entry = {
+        "issuer": signer.issuer,
+        "public_key_pem": signer.public_key_pem(),
+        "status": "active",
+        "primitives": ["ai_run"],
+        "deployments": ["lab-prod"],
+    }
+    scoped = TrustStore.from_dict({"entries": {signer.key_id: entry}})
+    env = _object(AuditEnvelopeV2, signer, **{field: value})
+    policy = VerificationPolicy(trust_store=scoped, now=lambda: NOW)
+    assert not verify(env, policy).accepted
+    sha = _object(AuditEnvelopeV2, signer)
+    sha.receipt = {**sha.receipt, "sha256": value}
+    assert not verify(sha, policy).accepted
+
+
+@pytest.mark.parametrize("timestamps", [5, "x", [5], [None]], ids=["int", "str", "ints", "nones"])
+def test_timestamps_of_the_wrong_type_are_refused_by_verify(timestamps, signer, store):
+    env = _object(AuditEnvelopeV2, signer, timestamps=timestamps)
+    policy = VerificationPolicy(
+        trust_store=store, now=lambda: NOW, timestamp_verifier=lambda digest, token: None
+    )
+    assert "MALFORMED_ENVELOPE" in verify(env, policy).blocking_reasons
+
+
+class _Fresh(Mapping[str, Any]):
+    """Builds a new list on every read, so the ids of the lists it returned before can be used again."""
+
+    def __init__(self, last: Any) -> None:
+        self._last = last
+
+    def __getitem__(self, key: str) -> Any:
+        return [self._last] if key == "c" else [0]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter("abc")
+
+    def __len__(self) -> int:
+        return 3
+
+
+def _object_array(value: Any) -> Any:
+    out = np.empty(1, dtype=object)
+    out[0] = value
+    return out
+
+
+@pytest.mark.parametrize(
+    "field, wrap",
+    [
+        ("regulations", lambda v: collections.deque([v])),
+        ("regulations", lambda v: collections.UserList([v])),
+        ("regulations", lambda v: iter([v])),
+        ("result", lambda v: {"x": _object_array(v)}),
+        ("result", lambda v: {"x": np.broadcast_to(np.array("s" * 100_000), (1_000_000,))}),
+        ("dp", _Fresh),
+        ("dp", collections.UserDict),
+    ],
+    ids=["deque", "userlist", "iterator", "object-array", "text-array", "fresh", "userdict"],
+)
+@pytest.mark.parametrize("cls", [AuditEnvelope, AuditEnvelopeV2])
+def test_shared_lists_in_other_containers_are_refused_by_verify(cls, field, wrap, signer, store):
+    big = _shared(60)
+    value = wrap({"x": big}) if wrap is collections.UserDict else wrap(big)
+    env = _object(cls, signer, **{field: value})
+    # Measured on its own first: if that lets the value through, verify() would never return.
+    with pytest.raises(EnvelopeFormatError):
+        assert_object_size(env)
+    result = verify(env, VerificationPolicy(trust_store=store, now=lambda: NOW))
+    assert result.blocking_reasons == ("MALFORMED_ENVELOPE",)
+
+
+def test_an_object_with_other_containers_is_still_read(signer, store):
+    """Development accepts what ``to_dict`` turns into the signed values."""
+    env = _good("v1", signer)
+    policy = VerificationPolicy(trust_store=store, now=lambda: NOW)
+    for regulations in (tuple(env.regulations), collections.deque(env.regulations)):
+        assert verify(dataclasses.replace(env, regulations=regulations), policy).accepted
+
+
+def test_a_mistake_in_the_policy_is_not_blamed_on_the_report(signer):
+    policy = VerificationPolicy(now=lambda: NOW)
+    object.__setattr__(policy, "trust_store", {"entries": {}})
+    with pytest.raises(AttributeError):
+        verify(_good("v1", signer), policy)
+    with pytest.raises(TypeError, match="expects an AuditEnvelope"):
+        verify({}, policy)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("extra", [{1: 2, "z": 3}, {10**5000: 1}], ids=["mixed", "huge"])
+def test_a_policy_with_names_that_are_not_text_is_refused(extra):
+    rule = {"kind": "evaluation_metric", "metric": "a", "comparison": ">=", "threshold": 0}
+    good = {"policy_version": 1, "require": [rule]}
+    for bad in ({**good, **extra}, {**good, "require": [{**rule, **extra}]}):
+        with pytest.raises(PolicyFormatError, match="names must be strings"):
+            parse_policy(bad)

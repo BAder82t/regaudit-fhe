@@ -29,7 +29,7 @@ import json
 import math
 import re
 import uuid
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from dataclasses import fields as dataclass_fields
 from datetime import datetime, timezone
@@ -667,29 +667,50 @@ def assert_object_size(env: Any) -> None:
 
     Unlike :func:`_assert_plain_json` this does not judge types or depth: an object may hold a tuple or an array that
     ``to_dict`` converts. A missing field raises ``AttributeError`` and a value that contains itself ``RecursionError``.
+    A value that can be read only once, such as an iterator, is refused: what is checked must be what is reported.
     """
     _measure_size([getattr(env, f.name) for f in dataclass_fields(env)], {})
 
 
-def _measure_size(value: Any, known: dict[int, int]) -> int:
-    if isinstance(value, str | bytes):
+def _measure_size(value: Any, known: dict[int, tuple[int, Any]]) -> int:
+    """A lower bound on the length of ``value`` as JSON text, walking each container once.
+
+    ``known`` maps the ``id`` of a container to its size and to the container itself. Holding the container keeps its
+    ``id`` from being used again, also when a mapping builds its values on each read.
+    """
+    if isinstance(value, str | bytes | bytearray):
         return len(value) + 2
     if isinstance(value, int):
         return _digits(value)
-    if isinstance(value, np.ndarray):
-        return 2 * int(value.size) + 2
-    if not isinstance(value, Mapping | list | tuple):
+    if isinstance(value, np.void):
+        value = value.item()  # a record becomes a tuple
+    if isinstance(value, np.generic):
         return 1
     if id(value) in known:
-        return known[id(value)]
+        return known[id(value)][0]
+    items: Iterable[Any]
+    if isinstance(value, np.ndarray):
+        if value.dtype.kind in "biufc":
+            return _bounded(2 * int(value.size) + 2)
+        items = value.flat  # objects, text and records: each element has its own size
+    elif isinstance(value, Mapping):
+        items = (part for key in value for part in (key, value[key]))
+    elif isinstance(value, Collection):
+        items = value
+    elif hasattr(value, "__iter__") or hasattr(value, "__getitem__"):
+        raise EnvelopeFormatError("BAD_TYPE", "report contains a value that cannot be measured")
+    else:
+        return 1
     size = 2
-    if isinstance(value, Mapping):
-        size += sum(_measure_size(key, known) + 1 for key in value)
-    for item in value.values() if isinstance(value, Mapping) else value:
-        size += _measure_size(item, known) + 1
-        if size > _PLAIN_JSON_MAX_SIZE:
-            raise EnvelopeFormatError("BAD_VALUE", "report is too large")
-    known[id(value)] = size
+    for item in items:
+        size = _bounded(size + _measure_size(item, known) + 1)
+    known[id(value)] = (size, value)
+    return size
+
+
+def _bounded(size: int) -> int:
+    if size > _PLAIN_JSON_MAX_SIZE:
+        raise EnvelopeFormatError("BAD_VALUE", "report is too large")
     return size
 
 

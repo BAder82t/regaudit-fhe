@@ -102,6 +102,8 @@ def _closed(
 ) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise PolicyFormatError(f"{name} must be an object")
+    if not all(isinstance(key, str) for key in value):
+        raise PolicyFormatError(f"{name}: field names must be strings")
     extra = set(value) - required - optional
     if extra:
         raise PolicyFormatError(f"{name}: unknown field(s) {sorted(extra)}")

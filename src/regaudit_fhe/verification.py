@@ -50,6 +50,7 @@ from .report_v2 import (
     EnvelopeFormatError,
     _assert_plain_json,
     assert_object_size,
+    parse_envelope_strict,
 )
 from .reports import AuditEnvelope, canonical_json, sha256_hex, verify_signature
 from .schemas import STATEMENT_PRIMITIVES
@@ -578,11 +579,70 @@ def verify(
     :func:`regaudit_fhe.report_v2.parse_envelope_strict` and set ``check_provenance=True``.
     """
     now = _aware_now(policy)
-    statement_v2 = isinstance(env, AiRunStatementV2)
-    v2 = isinstance(env, AuditEnvelopeV2) or statement_v2
-    if not v2 and not isinstance(env, AuditEnvelope):
+    if not isinstance(env, AuditEnvelope | AuditEnvelopeV2 | AiRunStatementV2):
         raise TypeError("verify() expects an AuditEnvelope, AuditEnvelopeV2 or AiRunStatementV2")
-    fmt = "ai-run.v2" if statement_v2 else ("v2" if v2 else "v1")
+    if isinstance(env, AiRunStatementV2):
+        fmt = "ai-run.v2"
+    else:
+        fmt = "v2" if isinstance(env, AuditEnvelopeV2) else "v1"
+    try:
+        return _verify(env, policy, now, fmt)
+    except (TypeError, ValueError, LookupError, AttributeError, RecursionError):
+        # A field can hold a value that no step above expects, such as a number where a list belongs. That is a refusal.
+        # If the strict parser would take this report, the mistake is not in the report and must stay visible.
+        if _is_malformed_object(env):
+            return _malformed_result(policy, now, fmt)
+        raise
+
+
+def _is_malformed_object(env: AuditEnvelope | AuditEnvelopeV2 | AiRunStatementV2) -> bool:
+    if isinstance(env, AiRunStatementV2):
+        return _is_untrusted_object(env)
+    try:
+        assert_object_size(env)  # before to_dict, which copies some fields path by path
+        parse_envelope_strict(env.to_dict())
+    except (TypeError, ValueError, LookupError, AttributeError, RecursionError):
+        return True
+    return False
+
+
+def _malformed_result(policy: VerificationPolicy, now: datetime, fmt: str) -> VerificationResult:
+    """The refusal of a report that cannot be read. It repeats nothing from the report."""
+    store = policy.trust_store
+    return VerificationResult(
+        trust_status=INVALID,
+        accepted=False,
+        integrity_valid=False,
+        issuer_trusted=False,
+        key_status="none",
+        chronology=CHRONOLOGY_NONE,
+        signed_not_after=None,
+        timestamp_status=TS_FAILED,
+        reasons=("MALFORMED_ENVELOPE",),
+        blocking_reasons=("MALFORMED_ENVELOPE",),
+        policy_id=policy.policy_id,
+        format=fmt,
+        replay_scope="NONE",
+        replay_durable=None,
+        consumption=CONSUMPTION_NOT_CHECKED,
+        trust_history=_history_state(policy, now),
+        trust_store_as_of=store.as_of.isoformat() if store and store.as_of else None,
+        issuer="",
+        key_id="",
+        primitive="",
+        issued_at="",
+        regulations=(),
+        parameter_set_hash="",
+    )
+
+
+def _verify(
+    env: AuditEnvelope | AuditEnvelopeV2 | AiRunStatementV2,
+    policy: VerificationPolicy,
+    now: datetime,
+    fmt: str,
+) -> VerificationResult:
+    v2 = fmt != "v1"
     store = policy.trust_store
     view: AiRunV2View | None = None
     # In every profile: an object made without its fields, or too large to serialise, cannot be read.
@@ -603,31 +663,7 @@ def verify(
                 malformed = True
     if malformed:
         # Before any field is read: nothing about this object can be believed or repeated.
-        return VerificationResult(
-            trust_status=INVALID,
-            accepted=False,
-            integrity_valid=False,
-            issuer_trusted=False,
-            key_status="none",
-            chronology=CHRONOLOGY_NONE,
-            signed_not_after=None,
-            timestamp_status=TS_FAILED,
-            reasons=("MALFORMED_ENVELOPE",),
-            blocking_reasons=("MALFORMED_ENVELOPE",),
-            policy_id=policy.policy_id,
-            format=fmt,
-            replay_scope="NONE",
-            replay_durable=None,
-            consumption=CONSUMPTION_NOT_CHECKED,
-            trust_history=_history_state(policy, now),
-            trust_store_as_of=store.as_of.isoformat() if store and store.as_of else None,
-            issuer="",
-            key_id="",
-            primitive="",
-            issued_at="",
-            regulations=(),
-            parameter_set_hash="",
-        )
+        return _malformed_result(policy, now, fmt)
     if store is None and not policy.allow_self_signed:
         raise VerificationUnavailable(
             "no trust material configured: refusing to verify a report against its own embedded key"
