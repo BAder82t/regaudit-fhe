@@ -8,16 +8,17 @@ Changes after 0.3.0. Report formats, signed fields and canonicalisation are unch
 
 - **A policy rule that names a `unit` now fails if a claim it is about uses another unit** (`RULE_n_UNIT_MISMATCH`). Before, such a claim was ignored. An issuer could list one data file under two input names and state 0.93 `fraction` for one and 10 `percent` for the other, and a rule for `fraction` accepted the report without mentioning the second value. A report that gives one metric in different units for different data files now needs `dataset_sha256` in the rule.
 - A time with an impossible UTC offset, such as `+00:99`, is refused. It used to be read as one hour and 39 minutes. This applies to every time that is read: in reports, trust stores and revocation files. Offsets with minutes 00 to 59 are read as before.
+- A report passed as Python objects may hold only plain values: text, bytes, numbers, `None`, lists, tuples, dicts, numpy numbers and numeric numpy arrays. Any other type is refused, for example a `deque`, a set, an iterator, or a numpy array of text or objects. `verify` with the `development` profile used to accept some of these. The other profiles are stricter already, and reports read from text or a file hold only plain values.
 - A report passed as Python objects is refused if its JSON text would be longer than about 16 MiB. The limit for text and files is still 4 MiB.
 
 ### Fixed
 
 - The time `24:00:00` is refused on every Python version. Python 3.14 reads it as midnight of the next day, so the same report could get another verdict there.
 - `verify_trusted`, `verify` and `evaluate_evidence` refuse a report object that was made without its fields. They used to raise `AttributeError`.
-- `verify` refuses a report object with a value of the wrong type in a field, such as a number where a list belongs, with `MALFORMED_ENVELOPE`. It used to raise `TypeError`, `ValueError` or `RecursionError`. A field that can be read only once, such as an iterator, is refused as well.
+- `verify` refuses a report object with a value of the wrong type in a field, such as a number where a list belongs, with `MALFORMED_ENVELOPE`. It used to raise `TypeError`, `ValueError` or `RecursionError`.
 - `parse_policy` raises `PolicyFormatError` for a policy given as a Python dict whose field names are not strings.
 - Error messages that quote a report or a policy are at most 2,000 characters. A long field name could make one almost as large as the report.
-- A small Python value that holds the same list many times can no longer keep the strict parser or `verify` busy. Each list is read once, and its size counts every time it is used. The same goes for numpy arrays and records, where the full width of each element counts. Reports read from text or a file could not do this.
+- A small Python value that holds the same list many times can no longer keep the strict parser or `verify` busy. Each list is read once, and its size counts every time it is used. Reports read from text or a file could not do this.
 
 ## 0.3.0 — unreleased
 

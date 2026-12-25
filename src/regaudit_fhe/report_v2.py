@@ -29,7 +29,7 @@ import json
 import math
 import re
 import uuid
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from dataclasses import fields as dataclass_fields
 from datetime import datetime, timezone
@@ -659,67 +659,73 @@ def _assert_plain_json(value: Any) -> None:
 
 def _digits(value: int) -> int:
     """A lower bound on the decimal digits of ``value``, without converting it."""
-    return value.bit_length() * 3 // 10 + 1
+    return max(value.bit_length() - 1, 0) * 3 // 10 + 1
 
 
 def assert_object_size(env: Any) -> None:
-    """Refuse a report object whose fields are too large as JSON, before anything copies or serialises them.
+    """Refuse a report object that holds anything but plain values, or whose fields are too large as JSON.
 
-    Unlike :func:`_assert_plain_json` this does not judge types or depth: an object may hold a tuple or an array that
-    ``to_dict`` converts. A missing field, a value that contains itself and a value that cannot be read are refused. So
-    is one that can be read only once, such as an iterator: what is checked must be what is reported.
+    Runs before anything copies or serialises the fields. Unlike :func:`_assert_plain_json` this does not judge depth, and
+    it also takes what ``to_dict`` converts: a tuple, a numpy number or a numeric numpy array. Every other type is refused
+    by name rather than measured, because each has its own way to be small in memory and huge when it is read.
     """
     try:
         _measure_size([getattr(env, f.name) for f in dataclass_fields(env)], {})
-    except EnvelopeFormatError:
-        raise
-    except Exception as exc:
-        # Only the report is read here, so whatever goes wrong is the report's fault.
+    except (
+        AttributeError,
+        RecursionError,
+    ) as exc:  # a missing field, or a value that contains itself
         raise EnvelopeFormatError(
-            "BAD_TYPE", f"not a readable report: {type(exc).__name__}: {exc}"
+            "BAD_TYPE", f"not a readable report: {type(exc).__name__}"
         ) from exc
 
 
-def _measure_size(value: Any, known: dict[int, tuple[int, Any]]) -> int:
+def _measure_size(value: Any, known: dict[int, int]) -> int:
     """A lower bound on the length of ``value`` as JSON text, walking each container once.
 
-    ``known`` maps the ``id`` of a container to its size and to the container itself. Holding the container keeps its
-    ``id`` from being used again, also when a mapping builds its values on each read.
+    ``known`` maps the ``id`` of a container to its size. The report keeps every container alive, so an ``id`` is not
+    reused during the walk.
     """
-    if isinstance(value, str | bytes | bytearray):
+    if isinstance(value, str | bytes):
         return len(value) + 2
+    if value is None or isinstance(value, bool | np.bool_):
+        return 4
     if isinstance(value, int):
         return _digits(value)
-    if id(value) in known:
-        return known[id(value)][0]
+    if isinstance(value, float | np.floating):
+        return 3  # at least "0.0"
+    if isinstance(value, np.integer):
+        return 1
+    if type(value) is np.ndarray and value.dtype.kind in "biuf":
+        return _measure_array(value.shape, {"b": 4, "f": 3}.get(value.dtype.kind, 1))
     items: Iterable[Any]
-    if isinstance(value, np.void):
-        record = value.item()
-        items = record if isinstance(record, tuple) else (record,)
-    elif isinstance(value, np.generic):
-        return 1
-    elif isinstance(value, np.ndarray):
-        _bounded(2 * int(value.size) + 2)
-        if value.dtype.kind in "biufc":
-            return 2 * int(value.size) + 2
-        if value.dtype.kind != "O":
-            # Text and records have a fixed width, and numpy reads all of it for each element. Text takes 4 bytes a
-            # character.
-            _bounded(int(value.size) * value.dtype.itemsize // 4)
-        items = value.flat  # each element has its own size
-    elif isinstance(value, Mapping):
-        items = (part for key in value for part in (key, value[key]))
-    elif isinstance(value, Collection):
+    if isinstance(value, dict):
+        items = (part for pair in dict.items(value) for part in pair)
+    elif isinstance(value, list | tuple):
         items = value
-    elif hasattr(value, "__iter__") or hasattr(value, "__getitem__"):
-        raise EnvelopeFormatError("BAD_TYPE", "report contains a value that cannot be measured")
     else:
-        return 1
-    size = 2
+        raise EnvelopeFormatError(
+            "BAD_TYPE", f"report contains a non-JSON value ({type(value).__name__})"
+        )
+    if id(value) in known:
+        return known[id(value)]
+    size = 1  # the brackets, less the separator that the last item does not have
     for item in items:
         size = _bounded(size + _measure_size(item, known) + 1)
-    known[id(value)] = (size, value)
+    known[id(value)] = size
     return size
+
+
+def _measure_array(shape: tuple[int, ...], item: int) -> int:
+    """The same for a numeric array whose elements take at least ``item`` characters.
+
+    ``tolist`` makes a list for every row of every dimension, also when all of them are empty.
+    """
+    size, count = 0, 1
+    for length in shape:
+        size = _bounded(size + count)
+        count *= length
+    return _bounded(size + (item + 1) * count)
 
 
 def _bounded(size: int) -> int:
@@ -756,7 +762,7 @@ def _measure_plain_json(
         if depth + height > _PLAIN_JSON_MAX_DEPTH:
             raise EnvelopeFormatError("BAD_VALUE", "report is nested too deeply")
         return height, size
-    height, size = 0, 2
+    height, size = 0, 1
     if kind is dict:
         for key in value:
             if type(key) is not str:

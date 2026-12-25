@@ -97,7 +97,7 @@ def parse_report_strict(
         return _parse(report)
     except (EnvelopeFormatError, CanonicalError):
         raise
-    except (TypeError, ValueError, KeyError, AttributeError, RecursionError) as exc:
+    except Exception as exc:  # only the report is read here
         # For example an object that was made without its fields. What cannot be read is refused.
         raise EnvelopeFormatError(
             "BAD_TYPE", f"not a readable report: {type(exc).__name__}: {exc}"

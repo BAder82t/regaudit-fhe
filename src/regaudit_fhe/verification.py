@@ -26,11 +26,13 @@ Licensed under AGPL-3.0-or-later.
 from __future__ import annotations
 
 import warnings
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from dataclasses import fields as dataclass_fields
 from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol
+
+import numpy as np
 
 from ._keys import spki_fingerprint
 from ._provenance import CONTRADICTION, UNVERIFIABLE
@@ -482,7 +484,7 @@ def _evaluate_timestamps(
         return TS_UNVERIFIED, None
     try:
         digest = env.sealed_digest()
-    except CanonicalError:
+    except (CanonicalError, TypeError, ValueError, AttributeError, RecursionError):
         return TS_FAILED, None
     verified: list[TimestampEvidence] = []
     for item in env.timestamps:
@@ -531,12 +533,28 @@ def _is_untrusted_statement(env: AiRunStatementV2) -> bool:
     return False
 
 
+# The fields that hold text or a list of texts and that the engine compares. ``report.v1`` does not have all of them.
+_TEXT_FIELDS = (
+    "regulations",
+    "audience",
+    "timestamps",
+    "primitive",
+    "parameter_set_hash",
+    "issuer",
+    "key_id",
+    "public_key_fingerprint",
+    "deployment_id",
+    "audit_run_id",
+)
+
+
 def _is_unreadable_object(env: AuditEnvelope | AuditEnvelopeV2 | AiRunStatementV2) -> bool:
     try:
         assert_object_size(env)
     except EnvelopeFormatError:
         return True
-    return False
+    # An array compares element by element, which has no single answer.
+    return any(isinstance(getattr(env, name, None), np.ndarray) for name in _TEXT_FIELDS)
 
 
 def _is_untrusted_object(env: AuditEnvelope | AuditEnvelopeV2 | AiRunStatementV2) -> bool:
@@ -557,83 +575,6 @@ def _is_untrusted_object(env: AuditEnvelope | AuditEnvelopeV2 | AiRunStatementV2
         for f in fields:
             _assert_plain_json(getattr(env, f.name))
     except (EnvelopeFormatError, RecursionError):
-        return True
-    return False
-
-
-def verify(
-    env: AuditEnvelope | AuditEnvelopeV2 | AiRunStatementV2, policy: VerificationPolicy
-) -> VerificationResult:
-    """Verify an envelope under ``policy``; fail closed on every doubt.
-
-    Raises :class:`VerificationUnavailable` when there is no trust material and
-    the development self-signed check was not enabled. Never returns
-    ``accepted`` for a report that could not be tied to a registered issuer.
-
-    **Not a strict acceptance path on its own.** ``verify_report(parse_envelope(...))`` keeps the
-    lenient legacy parse (a v1 report is read with its original tolerant field handling) and, unless
-    ``policy.check_provenance`` is set, does not compare ``backend`` and ``parameter_set_hash`` with
-    ``parameter_set``. It is unchanged in 0.2.0 for compatibility, but it is not suitable for an
-    independently trusted acceptance decision: use :func:`regaudit_fhe.verify_trusted`, or parse with
-    :func:`regaudit_fhe.report_v2.parse_envelope_strict` and set ``check_provenance=True``.
-    """
-    now = _aware_now(policy)
-    if not isinstance(env, AuditEnvelope | AuditEnvelopeV2 | AiRunStatementV2):
-        raise TypeError("verify() expects an AuditEnvelope, AuditEnvelopeV2 or AiRunStatementV2")
-    if isinstance(env, AiRunStatementV2):
-        fmt = "ai-run.v2"
-    else:
-        fmt = "v2" if isinstance(env, AuditEnvelopeV2) else "v1"
-    try:
-        return _verify(env, policy, now, fmt)
-    except (TypeError, ValueError, LookupError, AttributeError, RecursionError):
-        # A field can hold a value that no step above expects, such as a number where a list belongs. That is a refusal.
-        # If every field has the type it should have, the mistake is in the policy, the trust store or the replay store,
-        # and must stay visible.
-        if _has_malformed_field(env):
-            return _malformed_result(policy, now, fmt)
-        raise
-
-
-# The fields that the engine compares or looks up. ``report.v1`` does not have all of them.
-_TEXT_FIELDS = (
-    "primitive",
-    "backend",
-    "parameter_set_hash",
-    "issued_at",
-    "issuer",
-    "key_id",
-    "public_key_fingerprint",
-    "deployment_id",
-    "audit_run_id",
-)
-_RECEIPT_TEXT_FIELDS = ("sha256", "signature_alg", "signature_b64", "key_id", "public_key_pem")
-
-
-def _has_malformed_field(env: AuditEnvelope | AuditEnvelopeV2 | AiRunStatementV2) -> bool:
-    """Whether a field holds a value that the engine cannot work with.
-
-    Not whether the strict parser would take the report: :func:`verify` accepts some reports that it refuses.
-    """
-    if isinstance(env, AiRunStatementV2):
-        return _is_untrusted_object(env)
-    if _is_unreadable_object(env):
-        return True
-    if any(not isinstance(getattr(env, name, ""), str) for name in _TEXT_FIELDS):
-        return True
-    receipt: Any = env.receipt
-    if not isinstance(receipt, Mapping):
-        return True
-    if any(not isinstance(receipt.get(name, ""), str) for name in _RECEIPT_TEXT_FIELDS):
-        return True
-    if isinstance(getattr(env, "audience", None), str | bytes | bytearray):
-        return True  # a list of names; each of these would answer "in" in its own way
-    try:  # what the signature covers can be written down, and the other fields can be copied
-        if isinstance(env, AuditEnvelopeV2):
-            env.sealed_digest()
-        else:
-            canonical_json(env.signed_body())
-    except (TypeError, ValueError, LookupError, AttributeError, RecursionError):
         return True
     return False
 
@@ -668,27 +609,42 @@ def _malformed_result(policy: VerificationPolicy, now: datetime, fmt: str) -> Ve
     )
 
 
-def _verify(
-    env: AuditEnvelope | AuditEnvelopeV2 | AiRunStatementV2,
-    policy: VerificationPolicy,
-    now: datetime,
-    fmt: str,
+def verify(
+    env: AuditEnvelope | AuditEnvelopeV2 | AiRunStatementV2, policy: VerificationPolicy
 ) -> VerificationResult:
-    v2 = fmt != "v1"
+    """Verify an envelope under ``policy``; fail closed on every doubt.
+
+    Raises :class:`VerificationUnavailable` when there is no trust material and
+    the development self-signed check was not enabled. Never returns
+    ``accepted`` for a report that could not be tied to a registered issuer.
+
+    **Not a strict acceptance path on its own.** ``verify_report(parse_envelope(...))`` keeps the
+    lenient legacy parse (a v1 report is read with its original tolerant field handling) and, unless
+    ``policy.check_provenance`` is set, does not compare ``backend`` and ``parameter_set_hash`` with
+    ``parameter_set``. It is unchanged in 0.2.0 for compatibility, but it is not suitable for an
+    independently trusted acceptance decision: use :func:`regaudit_fhe.verify_trusted`, or parse with
+    :func:`regaudit_fhe.report_v2.parse_envelope_strict` and set ``check_provenance=True``.
+    """
+    now = _aware_now(policy)
+    statement_v2 = isinstance(env, AiRunStatementV2)
+    v2 = isinstance(env, AuditEnvelopeV2) or statement_v2
+    if not v2 and not isinstance(env, AuditEnvelope):
+        raise TypeError("verify() expects an AuditEnvelope, AuditEnvelopeV2 or AiRunStatementV2")
+    fmt = "ai-run.v2" if statement_v2 else ("v2" if v2 else "v1")
     store = policy.trust_store
     view: AiRunV2View | None = None
-    # In every profile: an object made without its fields, or too large to serialise, cannot be read.
-    # The stricter check goes first: it stops at the first value that is not plain JSON, without reading it.
+    # Each step below that reads the report handles what a field of the wrong type does to it. Any other exception is a
+    # mistake in the policy, the trust store or the replay store, and must stay visible.
     malformed = (
-        policy.profile != "development" and _is_untrusted_object(env)
-    ) or _is_unreadable_object(env)
+        _is_unreadable_object(env) if policy.profile == "development" else _is_untrusted_object(env)
+    )
     if isinstance(env, AiRunStatementV2):
         if store is None:
             raise VerificationUnavailable(
                 "an ai_run v2 statement carries no key: verifying it needs a trust store"
             )
         # In every profile: the fields are read again from the signed bytes, so a hand-built object has no say.
-        malformed = malformed or _is_untrusted_object(env)
+        malformed = _is_untrusted_object(env)
         if not malformed:
             try:
                 view = statement_view(env)
@@ -756,11 +712,16 @@ def _verify(
                 signing_input = env.signing_input()
             else:
                 signing_input = canonical_json(env.signed_body())
-        except (CanonicalError, TypeError, ValueError):
+        except (CanonicalError, TypeError, ValueError, RecursionError):
             signing_input = None
             block("MALFORMED_ENVELOPE")
 
-        sha_ok = signing_input is not None and sha256_hex(signing_input) == receipt.get("sha256")
+        declared = receipt.get("sha256")
+        sha_ok = (
+            signing_input is not None
+            and isinstance(declared, str)
+            and sha256_hex(signing_input) == declared
+        )
         if not sha_ok:
             block("HASH_MISMATCH")
 
@@ -804,6 +765,11 @@ def _verify(
         elif prov_status == UNVERIFIABLE:
             note("PROVENANCE_UNVERIFIABLE")
 
+    try:
+        regulations = tuple(src.regulations)
+    except TypeError:
+        regulations = ()
+        block("MALFORMED_ENVELOPE")
     base: dict[str, Any] = {
         "policy_id": policy.policy_id,
         "format": fmt,
@@ -815,7 +781,7 @@ def _verify(
         "key_id": key_id,
         "primitive": src.primitive,
         "issued_at": src.issued_at,
-        "regulations": tuple(src.regulations),
+        "regulations": regulations,
         "parameter_set_hash": src.parameter_set_hash,
         "deployment_id": src.deployment_id
         if isinstance(src, AuditEnvelopeV2 | AiRunV2View)
@@ -870,6 +836,7 @@ def _verify(
             identity_ok = False
         if entry.deployments is not None and (
             not isinstance(src, AuditEnvelopeV2 | AiRunV2View)
+            or not isinstance(src.deployment_id, str)
             or src.deployment_id not in entry.deployments
         ):
             block("DEPLOYMENT_NOT_ALLOWED")
@@ -923,7 +890,12 @@ def _verify(
     audience = src.audience if isinstance(src, AuditEnvelopeV2 | AiRunV2View) else None
     if audience is not None:
         if policy.verifier_id is not None:
-            if policy.verifier_id not in audience:
+            try:
+                named = policy.verifier_id in audience
+            except TypeError:  # bytes hold no names
+                named = False
+                block("MALFORMED_ENVELOPE")
+            if not named:
                 block("AUDIENCE_MISMATCH")
         elif policy.profile != "development":
             block("AUDIENCE_MISMATCH")
