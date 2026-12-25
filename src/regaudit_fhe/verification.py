@@ -530,11 +530,12 @@ def _is_untrusted_statement(env: AiRunStatementV2) -> bool:
     # The count first: an entry that is used many times would be walked each time.
     if type(env.timestamps) is not tuple or len(env.timestamps) > MAX_TIMESTAMPS:
         return True
+    known: dict[int, tuple[int, int]] = {}
     try:
         for item in env.timestamps:
             if type(item) is not dict:
                 return True
-            _assert_plain_json(item)
+            _assert_plain_json(item, known)
     except (EnvelopeFormatError, RecursionError):
         return True
     return False
@@ -578,9 +579,10 @@ def _is_untrusted_object(env: AuditEnvelope | AuditEnvelopeV2 | AiRunStatementV2
     fields = dataclass_fields(env)
     if {f.name for f in fields} != set(vars(env)):
         return True
+    known: dict[int, tuple[int, int]] = {}
     try:
         for f in fields:
-            _assert_plain_json(getattr(env, f.name))
+            _assert_plain_json(getattr(env, f.name), known)
     except (EnvelopeFormatError, RecursionError):
         return True
     return False
@@ -642,17 +644,17 @@ def verify(
     view: AiRunV2View | None = None
     # Each step below that reads the report handles what a field of the wrong type does to it. Any other exception is a
     # mistake in the policy, the trust store or the replay store, and must stay visible.
-    # The strict check comes first, and the size of the whole report counts in every profile.
-    malformed = (
-        policy.profile != "development" and _is_untrusted_object(env)
-    ) or _is_unreadable_object(env)
+    # The size of the whole report counts in every profile, and comes first: the strict check looks at each field alone.
+    # An ai_run v2 statement gets the strict check in every profile too: its fields are read again from the signed bytes,
+    # so a hand-built object has no say.
+    malformed = _is_unreadable_object(env) or (
+        (policy.profile != "development" or statement_v2) and _is_untrusted_object(env)
+    )
     if isinstance(env, AiRunStatementV2):
         if store is None:
             raise VerificationUnavailable(
                 "an ai_run v2 statement carries no key: verifying it needs a trust store"
             )
-        # In every profile: the fields are read again from the signed bytes, so a hand-built object has no say.
-        malformed = malformed or _is_untrusted_object(env)
         if not malformed:
             try:
                 view = statement_view(env)

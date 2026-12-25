@@ -22,6 +22,7 @@ import pytest
 
 import regaudit_fhe as rf
 from regaudit_fhe import _time as rfc3339
+from regaudit_fhe import report_v2
 from regaudit_fhe._messages import MAX_MESSAGE, shorten
 from regaudit_fhe.ai_run import ai_run_envelope
 from regaudit_fhe.ai_run_v2 import AiRunStatementV2, ai_run_statement_v2, parse_ai_run_v2
@@ -605,20 +606,56 @@ def test_the_size_limit_is_for_the_whole_statement_in_every_profile(
         assert accepted or result.blocking_reasons == ("MALFORMED_ENVELOPE",)
 
 
+def _many(count: int, entry: dict[str, Any]) -> tuple[dict[str, Any], ...]:
+    return (entry,) * count
+
+
+# Small enough that code without the limits does not fill the memory here.
+REPEATED = {
+    "large": lambda: _many(1_000, {f"k{i}": 0 for i in range(10_000)}),
+    "small": lambda: _many(100_000, {}),
+    "iterator": lambda: itertools.repeat({f"k{i}": 0 for i in range(10_000)}, 1_000),
+}
+
+
 @pytest.mark.parametrize("profile", PROFILES)
-@pytest.mark.parametrize("make", [lambda d: (d,) * 100_000, itertools.repeat], ids=["many", "ever"])
+@pytest.mark.parametrize("shape", REPEATED)
 def test_a_timestamp_entry_that_is_repeated_is_refused_before_it_is_read(
-    make, profile, signer, both, tmp_path
+    shape, profile, signer, both, tmp_path, monkeypatch
 ):
-    """Each use of the same large entry was walked, or copied, again."""
+    """``to_dict`` copies an entry each time it is used, so it must not be reached."""
     policy = _policy(profile, both, tmp_path)
-    timestamps = make({f"k{i}": 0 for i in range(10_000)})
-    built = dataclasses.replace(_statement(signer), timestamps=timestamps)
-    before = time.process_time()
+    built = dataclasses.replace(_statement(signer), timestamps=REPEATED[shape]())
+    copies: list[int] = []
+    monkeypatch.setattr(AiRunStatementV2, "to_dict", lambda self: copies.append(1))
     assert verify(built, policy).blocking_reasons == ("MALFORMED_ENVELOPE",)
     assert verify_trusted(built, both, policy=policy).reasons == ("MALFORMED_REPORT",)
     assert evaluate_evidence(built, both, BUYER, now=NOW).reasons == ("NOT_TRUSTED",)
-    assert time.process_time() - before < 2
+    assert copies == []
+
+
+@pytest.mark.parametrize("shape", ["fields", "timestamps"])
+def test_what_the_parts_of_a_report_share_is_walked_once(
+    shape, signer, both, tmp_path, monkeypatch
+):
+    """The strict check takes each field, or each timestamp entry, in turn. A list in all of them is still one list."""
+    calls: list[int] = []
+    measure = report_v2._measure_plain_json
+
+    def counted(value: Any, depth: int, known: Any) -> Any:
+        calls.append(depth)
+        return measure(value, depth, known)
+
+    shared = [0] * 5_000
+    if shape == "timestamps":
+        entries = tuple({"issuer": "tsa", "x": shared} for _ in range(8))
+        env: Any = dataclasses.replace(_statement(signer), timestamps=entries)
+    else:
+        env = _accepted_report(AuditEnvelopeV2, signer)
+        env = dataclasses.replace(env, result=shared, dp=shared, parameter_set=shared)
+    monkeypatch.setattr(report_v2, "_measure_plain_json", counted)
+    assert not verify(env, _policy("confidential", both, tmp_path)).accepted
+    assert 5_000 <= len(calls) < 6_000
 
 
 @pytest.mark.parametrize(

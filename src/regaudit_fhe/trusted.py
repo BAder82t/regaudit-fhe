@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ._messages import shorten
-from .ai_run_v2 import AiRunStatementV2, parse_ai_run_v2
+from .ai_run_v2 import MAX_TIMESTAMPS, AiRunStatementV2, parse_ai_run_v2
 from .canonical import CanonicalError, loads_strict
 from .report_v2 import (
     AuditEnvelopeV2,
@@ -108,9 +108,12 @@ def parse_report_strict(
 def _parse(report: Any) -> AuditEnvelope | AuditEnvelopeV2 | AiRunStatementV2:
     source = report
     if isinstance(report, AiRunStatementV2):
-        # Only the timestamps are copied each time they are used. Everything else is read once, by to_dict, and measured
-        # by the parser.
-        _measure_size(report.timestamps, {})
+        # Only the timestamps are copied each time they are used, so they are counted and measured first. Everything else
+        # is read once, by to_dict, and measured by the parser.
+        timestamps = report.timestamps
+        if isinstance(timestamps, list | tuple) and len(timestamps) > MAX_TIMESTAMPS:
+            raise EnvelopeFormatError("BAD_VALUE", f"at most {MAX_TIMESTAMPS} timestamps")
+        _measure_size(timestamps, {})
         return parse_ai_run_v2(report.to_dict())
     if isinstance(report, AuditEnvelope | AuditEnvelopeV2):
         assert_object_size(report)  # before to_dict, which copies some fields path by path

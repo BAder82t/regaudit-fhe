@@ -648,13 +648,14 @@ _PLAIN_JSON_MAX_DEPTH = 64
 _PLAIN_JSON_MAX_SIZE = 4 * MAX_INPUT_BYTES
 
 
-def _assert_plain_json(value: Any) -> None:
+def _assert_plain_json(value: Any, known: dict[int, tuple[int, int]] | None = None) -> None:
     """Refuse anything that is not exactly what ``json.loads`` of finite JSON produces, or that is too large as JSON.
 
     A Python list or dict can hold the same object in many places, so a few lines of code can make a value whose JSON
     text would be astronomically long. Each container is therefore walked once, and its size counts every time it is used.
+    Pass the same ``known`` for several values of one report, so that what they share is walked once for all of them.
     """
-    _measure_plain_json(value, 0, {})
+    _measure_plain_json(value, 0, {} if known is None else known)
 
 
 def _digits(value: int) -> int:
