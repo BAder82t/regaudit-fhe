@@ -107,8 +107,8 @@ those statuses.
 This list used to include "All disparity primitives run end-to-end under CKKS
 encryption with 128-bit IND-CPA security; per-row labels are never decrypted."
 That wording is withdrawn. The CLI, the server and the default path run on
-plaintext and sign `security_bits: 128`, which is a field default and not a
-security level. The encrypted functions decrypt in the same process, and a
+plaintext and sign `security_bits: 0`. Reports from 0.2.1 and earlier state
+`128` there, which was a field default and not a security level. The encrypted functions decrypt in the same process, and a
 report's `security_bits` is a declaration that nothing measures. See
 `docs/REPORT_FORMAT.md`.
 

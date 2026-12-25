@@ -42,7 +42,11 @@
       "properties": {
         "backend": {"type": "string"},
         "poly_modulus_degree": {"type": "integer", "minimum": 0},
-        "security_bits": {"type": "integer", "minimum": 128},
+        "security_bits": {
+          "type": "integer",
+          "anyOf": [{"const": 0}, {"minimum": 128}],
+          "description": "0 for the plaintext backend. Reports signed by 0.2.1 and earlier state 128 there."
+        },
         "multiplicative_depth": {"type": "integer", "minimum": 0, "maximum": 6},
         "coeff_mod_bit_sizes": {
           "type": "array",
@@ -51,7 +55,9 @@
         "scaling_factor_bits": {"type": "integer", "minimum": 0},
         "library_version": {"type": "string"},
         "backend_version": {"type": "string"}
-      }
+      },
+      "if": {"properties": {"backend": {"const": "plaintext"}}},
+      "else": {"properties": {"security_bits": {"minimum": 128}}}
     },
     "parameter_set_hash": {
       "type": "string",

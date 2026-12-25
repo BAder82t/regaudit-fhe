@@ -40,7 +40,9 @@ KEY_ID = "vector-key-1"
 ISSUER = "vector-issuer"
 RUN_ID = "3f2b1c4e-5a6d-4e7f-8091-a2b3c4d5e6f7"
 SEED = hashlib.sha256(b"regaudit-fhe/test-vector/ed25519-seed/1").digest()
-PARAMS = ParameterSet(library_version="0.0.8")
+PARAMS = ParameterSet(
+    library_version="0.0.8", security_bits=128
+)  # what a 0.0.8 report states: the bytes are pinned
 
 
 def signer(seed: bytes = SEED, key_id: str = KEY_ID) -> rf.Signer:

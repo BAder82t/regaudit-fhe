@@ -50,6 +50,7 @@ from .reports import (
     KeyProvider,
     ParameterSet,
     _to_jsonable,
+    parameter_set_to_sign,
     report_to_dict,
     sha256_hex,
 )
@@ -504,7 +505,7 @@ def envelope_v2(
     ``regulations`` are labels the caller chooses, signed as given. Without them
     the report names no regulation. A label is not a finding of compliance.
     """
-    params = parameter_set or ParameterSet()
+    params = parameter_set_to_sign(parameter_set)
     regs = list(regulations) if regulations is not None else []
     when = (issued_at or datetime.now(timezone.utc)).isoformat()
     body: dict[str, Any] = {

@@ -83,7 +83,15 @@
         },
         "security_bits": {
           "type": "integer",
-          "minimum": 128
+          "anyOf": [
+            {
+              "const": 0
+            },
+            {
+              "minimum": 128
+            }
+          ],
+          "description": "0 for the plaintext backend. Reports signed by 0.2.1 and earlier state 128 there."
         },
         "multiplicative_depth": {
           "type": "integer",
@@ -106,6 +114,20 @@
         },
         "backend_version": {
           "type": "string"
+        }
+      },
+      "if": {
+        "properties": {
+          "backend": {
+            "const": "plaintext"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "security_bits": {
+            "minimum": 128
+          }
         }
       }
     },
