@@ -16,7 +16,7 @@ An audit result is wrapped into a regulator-facing, signed JSON envelope.
   "backend": "plaintext",
   "parameter_set": { "...": "..." },
   "parameter_set_hash": "6b8aedc173e2c94e…",
-  "regulations": ["NYC_LL144"],
+  "regulations": [],
   "result": { "demographic_parity_diff": 0.0, "equal_opportunity_diff": -0.333, "predictive_parity_diff": 0.5, "threshold_breached": true },
   "input_commitments": [{ "name": "y_true", "sha256": "a5c4…" }],
   "depth_budget": { "declared": 6, "consumed": 2 },
@@ -53,6 +53,13 @@ key live in the unsigned receipt, so a v1 report cannot bind its issuer key,
 deployment or run identity. It remains verifiable, with weaker historical guarantees
 documented in [docs/TRUST_SPEC.md](TRUST_SPEC.md) (Appendix C). Unsigned
 SHA-256 receipts are useful for tamper evidence only.
+
+## What `regulations` means
+
+`regulations` is a list of labels chosen by whoever signed the report. It is empty unless they pass `regulations=` to
+`envelope(...)` or `envelope_v2(...)`. A label is not a finding that a rule applies or was met, and `verify` does not act on it.
+Versions 0.0.1 to 0.2.1 filled the list from `REGULATION_MAP` when nothing was passed, so labels in an older report may be
+defaults that nobody chose.
 
 ## What `parameter_set` and `security_bits` mean
 

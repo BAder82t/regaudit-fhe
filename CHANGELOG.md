@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **A report names no regulation unless the caller does.** `envelope(...)` and `envelope_v2(...)` used to sign the
+  `REGULATION_MAP` labels, such as `NYC_LL144`, when `regulations` was left out. They now sign an empty list, and so do
+  `regaudit-fhe audit` and the HTTP server's `/v1/audit/*` routes. `regulations=` works as before. To keep the old labels, pass
+  `regulations=REGULATION_MAP["fairness"]` (or the primitive you use). The report format, the schemas and verification are
+  unchanged, and older reports verify with the same result.
+
 ## 0.3.0 — unreleased
 
 AI-assisted engineering work; not an audit and no production assurance. Report formats, signed fields,

@@ -80,6 +80,8 @@ LIB_VERSION: str = "0.2.1"
 SIGNATURE_ALG: str = "Ed25519"
 
 
+# Suggested labels a caller can pass as ``regulations=``. No report signs them by default: a label says which rule a
+# report was made with in mind, and only the caller knows that. A label is not a finding of compliance.
 REGULATION_MAP: dict[str, list[str]] = {
     "fairness": [
         "NYC_LL144",
@@ -631,12 +633,15 @@ def envelope(
     a long-lived ``Signer`` whose public key is registered with the
     verifier.
 
+    ``regulations`` are labels the caller chooses, signed as given. Without them the report names no
+    regulation. :data:`REGULATION_MAP` holds suggested labels. A label is not a finding of compliance.
+
     ``dp`` is the optional differential-privacy disclosure block returned
     by :func:`regaudit_fhe.dp.privatize_report`. When present it is folded
     into the signed body so a verifier can trust the disclosed mechanism,
     epsilon, and sensitivity alongside the noised ``result``.
     """
-    regs = list(regulations) if regulations is not None else REGULATION_MAP.get(primitive, [])
+    regs = list(regulations) if regulations is not None else []
     params = parameter_set or ParameterSet()
     issuer = signer.issuer if signer is not None else "regaudit-fhe-ephemeral"
     if signer is None:
