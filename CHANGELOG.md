@@ -1,9 +1,10 @@
 # Changelog
 
-## 0.3.0 — release candidate 3, frozen 2026-12-23 for outside review; not published
+## 0.3.0 — release candidate 4, frozen 2026-12-26 for outside review; not published
 
-AI-assisted engineering work; not an audit and no production assurance. Report formats, signed fields,
-canonicalisation and schemas are unchanged, apart from the additive `ai_run` primitive under Added. Default verification verdicts are unchanged, with the authorized exceptions under
+AI-assisted engineering work; not an audit and no production assurance. Report formats, signed fields and
+canonicalisation are unchanged, apart from the additive `ai_run` primitive under Added. Two default signed values change, and the
+envelope schemas now also allow `security_bits: 0` for plain data (first two entries under Changed). Default verification verdicts are unchanged, with the authorized exceptions under
 Changed, below. Release scope: this candidate, frozen for outside review. It is not published until that review is done, and
 nothing in it is security-qualified before then.
 
