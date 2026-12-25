@@ -7,6 +7,13 @@ Signed, checkable evidence for AI audits: run fairness, drift and other checks o
 [![Python](https://img.shields.io/pypi/pyversions/regaudit-fhe.svg)](https://pypi.org/project/regaudit-fhe/)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](https://github.com/BAder82t/regaudit-fhe/blob/master/LICENSE)
 
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="https://github.com/BAder82t/regaudit-fhe/releases/download/media-2026-12-25/flagship-wide.png">
+  <img src="https://github.com/BAder82t/regaudit-fhe/releases/download/media-2026-12-25/flagship.gif" width="1200" alt="Animation: a model supplier audits a synthetic credit model with regaudit-fhe's audit_fairness on 2,000 synthetic applicants, puts the model digest, the dataset digest and the results into one evidence document and signs it with Ed25519. A buyer who enrolled the supplier's key beforehand verifies it with its own trust store: TRUSTED. A note says a signature proves who signed and that nothing changed, not that the numbers are true.">
+</picture>
+
+<sub>A real run of regaudit-fhe 0.2.1 on synthetic data. [More demonstrations](https://github.com/BAder82t/regaudit-fhe/blob/master/docs/DEMOS.md).</sub>
+
 **The problem.** When a company says its AI system was audited, the reviewer usually gets a PDF and has to take its word.
 
 **Who it is for.** A company that has to show audit results about its AI system, and the regulator, auditor or customer who receives them.
@@ -166,6 +173,7 @@ The 0.1.1 and 0.2.0 release records use wording about review ("waived") that can
 | Read this | For |
 | --- | --- |
 | [Walkthrough](https://github.com/BAder82t/regaudit-fhe/blob/master/docs/WALKTHROUGH.md) | A hands-on run from key to verdict, with real output. |
+| [Demonstrations](https://github.com/BAder82t/regaudit-fhe/blob/master/docs/DEMOS.md) | Short animations of real runs: signing, tamper detection, the six calculations, encrypted fairness. |
 | [Signing and verifying](https://github.com/BAder82t/regaudit-fhe/blob/master/docs/SIGN_AND_VERIFY.md) | The trust rules, reading a result, the older API, verifying over HTTP. |
 | [Command line](https://github.com/BAder82t/regaudit-fhe/blob/master/docs/CLI.md) | Commands, options, full exit codes, server notes. |
 | [Portal](https://github.com/BAder82t/regaudit-fhe/blob/master/docs/PORTAL.md) | Screenshots of the experimental browser portal and the limits of its verdict. |
