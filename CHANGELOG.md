@@ -59,8 +59,16 @@ store with `trust add`. Any replay file written by a published version is refuse
 - **A report names no regulation unless the caller does.** `envelope(...)` and `envelope_v2(...)` used to sign the
   `REGULATION_MAP` labels, such as `NYC_LL144`, when `regulations` was left out. They now sign an empty list, and so do
   `regaudit-fhe audit` and the HTTP server's `/v1/audit/*` routes. `regulations=` works as before. To keep the old labels, pass
-  `regulations=REGULATION_MAP["fairness"]` (or the primitive you use). The report format, the schemas and verification are
-  unchanged, and older reports verify with the same result.
+  `regulations=REGULATION_MAP["fairness"]` (or the primitive you use). Older reports verify with the same result.
+- **A report on plain data no longer states a security level.** With the `plaintext` backend, `parameter_set.security_bits` is
+  now `0`; it was `128`, a field default, although nothing was encrypted. This covers `envelope(...)`, `envelope_v2(...)`,
+  `ai_run` v1 reports, `regaudit-fhe audit` and the HTTP server. Signing a plaintext parameter set that states another
+  number raises `ValueError`, and so does signing `0` for any other backend. The default for an encrypted backend is still `128`.
+  - Both envelope JSON Schemas now allow `0` for the `plaintext` backend, and still require at least 128 for any other. They
+    accept every report they accepted before. **The schemas published up to 0.2.1 refuse `0`**, so update your copy if you
+    validate reports yourself.
+  - `parameter_set_hash` of a plain report changes, so a pin on it must be updated. Verification does not read
+    `security_bits`: versions 0.1.0 to 0.2.1 verify the new reports, and older reports verify with the same result.
 - **Request bodies now have to keep up a minimum rate.** A body gets `REGAUDIT_FHE_BODY_MIN_RATE_GRACE_S` seconds (default 20) and every `REGAUDIT_FHE_BODY_MIN_RATE` bytes received (default 500) add one second. This is how Apache `mod_reqtimeout` works with `body=20,MinRate=500`. A body that falls behind gets `408` with `"code": "BODY_TOO_SLOW"` on `/v1/audit` and `/v1/verify`. Its share of the body budget is released at once. Before, a client sending one byte every few seconds would wait for the request timeout and would get `504`. A client that keeps up 500 bytes per second is never cut off by it, but the request timeout still bounds the whole request. With the default 30 s request timeout a trickling client is cut off about 10 s sooner, and the gain is larger when the request timeout is raised. Turning off the limit can be done with `REGAUDIT_FHE_BODY_MIN_RATE=0`. The idle timeout and its `BODY_TIMEOUT` code are unchanged. `ServerConfig` gains `body_min_rate_bps` and `body_min_rate_grace_s`.
 - **`/v1/audit` now authenticates the caller before it reads the body.** `REGAUDIT_FHE_AUTH_BEFORE_BODY` now defaults
   to `1` and `ServerConfig.auth_before_body` defaults to `True`. A refused caller does not cost any reads or parses.

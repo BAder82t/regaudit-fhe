@@ -63,8 +63,8 @@ days and provide a remediation timeline within ten business days.
 - The parameter checks target 128-bit security by comparing the chain
   with a table of 128-bit limits for `N`. This is not an IND-CPA claim for a
   deployment, and a report's `security_bits` is a declaration that is never
-  measured or verified. The CLI and the server sign `128` for a plaintext run
-  that performed no encryption. See
+  measured or verified. The CLI and the server run on plaintext and sign `0`;
+  0.2.1 and earlier signed `128` for the same run, a field default. See
   [docs/REPORT_FORMAT.md](docs/REPORT_FORMAT.md#what-parameter_set-and-security_bits-mean).
 
 Findings outside that model — for example, side-channel timing on the

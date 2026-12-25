@@ -59,7 +59,7 @@ import threading
 import warnings
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Protocol, cast, runtime_checkable
 
 import numpy as np
 from cryptography.exceptions import InvalidSignature as _CryptoInvalidSignature
@@ -187,16 +187,25 @@ def commitments_for(inputs: Mapping[str, Any]) -> list[dict[str, str]]:
 
 @dataclass(frozen=True)
 class ParameterSet:
-    """Snapshot of the encryption parameter set the producer used."""
+    """Snapshot of the encryption parameter set the producer used.
+
+    ``security_bits`` left out means 0 for the ``plaintext`` backend, where nothing is encrypted, and 128 for any
+    other. A plaintext set that states another number can be built, to recompute the hash of a report signed by 0.2.1
+    or earlier, but :func:`envelope` and ``envelope_v2`` refuse to sign it.
+    """
 
     backend: str = "plaintext"
     poly_modulus_degree: int = 0
-    security_bits: int = 128
+    security_bits: int = None  # type: ignore[assignment]  # filled in by __post_init__, never None after it
     multiplicative_depth: int = 6
     coeff_mod_bit_sizes: tuple = ()
     scaling_factor_bits: int = 0
     library_version: str = LIB_VERSION
     backend_version: str = ""
+
+    def __post_init__(self) -> None:
+        if cast("int | None", self.security_bits) is None:
+            object.__setattr__(self, "security_bits", 0 if self.backend == "plaintext" else 128)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -212,6 +221,22 @@ class ParameterSet:
 
     def hash(self) -> str:
         return sha256_hex(canonical_json(self.to_dict()))
+
+
+def parameter_set_to_sign(params: ParameterSet | None) -> ParameterSet:
+    """The parameter set an envelope signs: the default if none is given, never a plaintext one with a security level."""
+    out = params or ParameterSet()
+    if out.backend == "plaintext" and int(out.security_bits) != 0:
+        raise ValueError(
+            f"cannot sign security_bits={out.security_bits} for the plaintext backend: nothing is encrypted. "
+            "Leave security_bits out, or name the backend that ran"
+        )
+    if out.backend != "plaintext" and int(out.security_bits) == 0:
+        raise ValueError(
+            f"cannot sign security_bits=0 for the backend {out.backend!r}: 0 is for the plaintext backend only. "
+            "State the level the backend enforces"
+        )
+    return out
 
 
 def parameter_set_from_ckks_context(
@@ -642,7 +667,7 @@ def envelope(
     epsilon, and sensitivity alongside the noised ``result``.
     """
     regs = list(regulations) if regulations is not None else []
-    params = parameter_set or ParameterSet()
+    params = parameter_set_to_sign(parameter_set)
     issuer = signer.issuer if signer is not None else "regaudit-fhe-ephemeral"
     if signer is None:
         signer = Signer.generate(issuer=issuer)

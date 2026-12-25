@@ -112,7 +112,7 @@ Only for producers that sign an encrypted-path `parameter_set` with the `[fhe]` 
 | `parameter_set_from_ckks_context(obj)` where `obj` is not a TenSEAL CKKS context, or `multiplicative_depth` is more than the chain carries | `BackendUnverified` or `ValueError` | Pass the context itself, or the `CKKSContext` from `build_d6_context` |
 | `parameter_set_from_openfhe_context(ctx)` where `ctx.cc` has no `GetRingDimension()` | `BackendUnverified` | See below |
 
-**What stays the same.** `ParameterSet()`, `CKKSParams().to_envelope_parameter_set()` and the default `build_d6_context()` signed through
+**What stays the same.** `CKKSParams().to_envelope_parameter_set()` and the default `build_d6_context()` signed through
 `parameter_set_from_ckks_context` produce the same fields and the same `parameter_set_hash` as before.
 
 **What changes in a signed value.** A context built with a chain other than the default used to be signed with the default chain. It now
@@ -158,6 +158,18 @@ the level are only exercised against stand-ins here. The chain is still signed e
 
 **Reports already signed.** They verify as before. A `192`, a `256`, a fixed-default chain or a doubled batch size in an old report cannot be told
 from a correct value by looking at it. Treat `security_bits` as a declaration ([REPORT_FORMAT.md](REPORT_FORMAT.md#what-parameter_set-and-security_bits-mean)).
+
+## Plain reports state `security_bits: 0` and no regulation labels
+
+A report on plain data used to sign `security_bits: 128` and the
+default regulation labels. It now signs `0` and an empty list. Verification reads neither, so older and newer reports verify as before.
+
+- **You validate reports with a copy of our JSON Schemas:** take the current files. The older ones refuse `0`.
+- **You pin a parameter set hash for a key that signs plain reports:** the hash changes, so new reports get `PIN_MISMATCH` until you update the pin.
+- **You pass `ParameterSet(security_bits=...)` for the `plaintext` backend:** signing now raises `ValueError`. Leave it out. You can still build
+  such a set to recompute the hash of an older report.
+- **You copy a plaintext set to another backend** with `dataclasses.replace`: state `security_bits` too, or signing raises `ValueError`.
+- **You want the regulation labels:** pass `regulations=`, for example `REGULATION_MAP["fairness"]`.
 
 ## Slow request bodies get `408 BODY_TOO_SLOW`
 
