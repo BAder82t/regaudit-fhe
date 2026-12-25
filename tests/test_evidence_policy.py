@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import pickle
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -468,3 +469,29 @@ def test_a_policy_built_by_hand_equals_the_parsed_one_and_cannot_change(kind):
 def test_an_optional_policy_field_is_left_out_not_null(field):
     with pytest.raises(PolicyFormatError):
         _policy(**{field: None})
+
+
+@pytest.mark.parametrize("field", ["allowed_issuers", "allowed_key_ids"])
+@pytest.mark.parametrize("value", [("x",), {"x"}, frozenset({"x"})], ids=lambda v: type(v).__name__)
+def test_a_parsed_policy_takes_names_only_as_a_list(field, value):
+    """A policy document is JSON. Only a policy built by hand may use the other containers."""
+    with pytest.raises(PolicyFormatError):
+        _policy(**{field: value})
+
+
+def _unchecked(cls, **state):
+    """An object as a version without the check could have made and saved it."""
+    made = object.__new__(cls)
+    made.__dict__.update(state)
+    return made
+
+
+def test_a_saved_policy_is_checked_when_it_is_loaded():
+    good = EvidencePolicy((GOOD_RULE,), allowed_issuers=frozenset({"eval-lab"}))
+    assert pickle.loads(pickle.dumps(good)) == good  # noqa: S301 - made right here
+    fields = dict(vars(good))
+    rule = _unchecked(Rule, **{**vars(GOOD_RULE), "comparison": "!="})
+    for over in ({"allowed_issuers": "not-eval-lab-x"}, {"rules": ()}, {"rules": (rule,)}):
+        saved = pickle.dumps(_unchecked(EvidencePolicy, **{**fields, **over}))
+        with pytest.raises(PolicyFormatError):
+            pickle.loads(saved)  # noqa: S301 - made right here

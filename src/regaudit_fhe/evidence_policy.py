@@ -88,6 +88,11 @@ class Rule:
         if self.dataset_sha256 is not None and not _is_hex64(self.dataset_sha256):
             raise PolicyFormatError("rule dataset_sha256 must be 64 lowercase hex characters")
 
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        """Loading a pickle does not call ``__init__``, so the check runs here."""
+        self.__dict__.update(state)
+        self.__post_init__()
+
 
 @dataclass(frozen=True)
 class EvidencePolicy:
@@ -123,6 +128,11 @@ class EvidencePolicy:
             raise PolicyFormatError(f"max_age_days must be an integer 1..{MAX_AGE_DAYS}")
         if self.subject_sha256 is not None and not _is_hex64(self.subject_sha256):
             raise PolicyFormatError("subject_sha256 must be 64 lowercase hex characters")
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        """Loading a pickle does not call ``__init__``, so the check runs here."""
+        self.__dict__.update(state)
+        self.__post_init__()
 
 
 @dataclass(frozen=True)

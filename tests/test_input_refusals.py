@@ -673,6 +673,28 @@ def test_a_self_signed_audience_that_is_not_a_list_of_names_is_invalid(value, si
     assert result.blocking_reasons == ("MALFORMED_ENVELOPE",)
 
 
+def test_the_whole_report_is_measured_before_its_fields_are_checked(
+    signer, both, tmp_path, monkeypatch
+):
+    """The strict check takes each field alone, so it would read every field that is under the limit first."""
+    calls: list[int] = []
+    measure = report_v2._measure_plain_json
+
+    def counted(value: Any, depth: int, known: Any) -> Any:
+        calls.append(depth)
+        return measure(value, depth, known)
+
+    monkeypatch.setattr(report_v2, "_measure_plain_json", counted)
+    policy = _policy("confidential", both, tmp_path)
+    good = _accepted_report(AuditEnvelopeV2, signer)
+    assert verify(good, policy).accepted and calls  # the strict check does run
+    calls.clear()
+    text = {"x": "s" * (2 * MAX_INPUT_BYTES + 1)}
+    large = dataclasses.replace(good, parameter_set=text, dp=text)
+    assert verify(large, policy).blocking_reasons == ("MALFORMED_ENVELOPE",)
+    assert calls == []
+
+
 @pytest.mark.parametrize("depth", [3, 500, 900])
 def test_an_issue_time_that_is_not_text_is_never_quoted(depth):
     with pytest.raises(ValueError, match="^not an RFC 3339 timestamp: not text$"):
