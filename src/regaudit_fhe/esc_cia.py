@@ -56,7 +56,8 @@ def c_index_circuit_d6(risk: np.ndarray, time: np.ndarray, event: np.ndarray) ->
     their plaintext-side ratio.
 
     The ratio is computed in plaintext after decryption: the encrypted
-    boundary exposes only the two aggregated counts, never per-row PHI.
+    boundary exposes the aggregated values, not the per-row inputs. The
+    calling process still sees those inputs.
     Numerator and denominator each fit in depth 4 below.
 
     Depth (per-pair shift):

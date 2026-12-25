@@ -77,7 +77,7 @@ plaintext rescale by 1/pairs    : +1 level   = depth 5
 ## Security analysis
 
 Polynomial coefficients are auditor-public. The function does not decrypt the
-test input itself, only the variance vector and per-model summaries, but the process
+test input itself, only the variance vector and each model's per-row output vector, but the process
 that runs it holds the key and the plaintext input. The ciphertext security of CKKS
 at 128 bits is an assumption at the stated parameters, not measured here.
 

@@ -46,5 +46,6 @@ clean result would not show that the records were not changed earlier.
 
 **Fix status.** No patch release for 0.2.x is planned. Checks that would refuse this file under `confidential`,
 `high-assurance`, and `secure-v1` are on the review branch of pull request #65 at commit `13437c93f6604e8ac61d0fe30fe8661f78e1951e`. They are not in any
-release yet. There is no release date. `development` is still able to load this file and will warn. Until a release has
-these checks use the mitigation above.
+release yet. There is no release date. `development` is still able to load this file. The
+command line does not print a warning about it; the result shows `replay_durable: false`. Until a release has these
+checks use the mitigation above.

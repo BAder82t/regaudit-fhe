@@ -47,7 +47,8 @@ does not produce a concordance audit primitive.
 
 The encrypted boundary returns the concordant and comparable counts;
 the ratio is computed plaintext-side after decryption to keep the
-spec depth at four (five on the TenSEAL backend, see below). No per-row PHI leaves the encrypted domain.
+spec depth at four (five on the TenSEAL backend, see below). The per-row values are not in the output, but the
+process that runs the circuit holds the key and sees them (see the note at the top).
 
 ## Algorithm
 
