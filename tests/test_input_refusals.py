@@ -5,6 +5,7 @@ Each case is run for the report formats it applies to. Synthetic keys and values
 
 from __future__ import annotations
 
+import base64
 import collections
 import dataclasses
 import json
@@ -30,7 +31,7 @@ from regaudit_fhe.report_v2 import (
     assert_object_size,
     parse_envelope_strict,
 )
-from regaudit_fhe.reports import AuditEnvelope
+from regaudit_fhe.reports import AuditEnvelope, canonical_json, envelope, sha256_hex
 from regaudit_fhe.trust import TrustStore
 from regaudit_fhe.trusted import verify_trusted
 from regaudit_fhe.verification import VerificationPolicy, verify
@@ -422,25 +423,70 @@ def _nested(depth: int) -> list[Any]:
 PROFILES = ["development", "confidential", "high-assurance", "secure-v1"]
 
 
-@pytest.mark.parametrize("profile", PROFILES)
+def _fairness(result: dict[str, Any], signer: rf.Signer) -> AuditEnvelope:
+    """A ``report.v1`` issued at ``ISSUED``: ``envelope`` always uses the current time."""
+    env = envelope("fairness", result, signer=signer)
+    env.issued_at = ISSUED.isoformat()
+    body = canonical_json(env.signed_body())
+    signature = base64.b64encode(signer.sign(body)).decode("ascii")
+    env.receipt = {**env.receipt, "sha256": sha256_hex(body), "signature_b64": signature}
+    return env
+
+
+def _accepted_report(cls: type, signer: rf.Signer) -> Any:
+    """A report that every profile accepts, except that only development accepts a ``report.v1``."""
+    if cls is AuditEnvelope:
+        return _fairness({"x": 1.5}, signer)
+    return ai_run_envelope(
+        signer=signer,
+        deployment_id="lab-prod",
+        issued_at=ISSUED,
+        audience=["buyer"],
+        subject={"name": "model-x", "sha256": MODEL},
+        inputs=[{"role": "evaluation_dataset", "name": "holdout", "sha256": DATA}],
+        claims=[_claim(0.93, "fraction", "holdout")],
+    )
+
+
+@pytest.fixture(scope="module")
+def both(signer: rf.Signer) -> TrustStore:
+    entry = {
+        "issuer": signer.issuer,
+        "public_key_pem": signer.public_key_pem(),
+        "status": "active",
+        "primitives": ["ai_run", "fairness"],
+    }
+    return TrustStore.from_dict({"entries": {signer.key_id: entry}})
+
+
+# Fields outside the signature that may be left out, and those verify() does not read. None of them can hold a claim.
+_UNSIGNED = {"timestamp", "timestamps"}
+
+
 @pytest.mark.parametrize("value", [None, 5, 1.5], ids=["none", "int", "float"])
-@pytest.mark.parametrize("cls", [AuditEnvelope, AuditEnvelopeV2])
+@pytest.mark.parametrize(
+    "cls, profile", [(AuditEnvelope, "development"), *((AuditEnvelopeV2, p) for p in PROFILES)]
+)
 def test_every_field_of_the_wrong_type_is_refused_by_verify(
-    cls, value, profile, signer, store, tmp_path
+    cls, profile, value, signer, both, tmp_path
 ):
-    policy = _policy(profile, store, tmp_path)
+    """Only the changed field can be the reason: the report is accepted without the change."""
+    good, policy = _accepted_report(cls, signer), _policy(profile, both, tmp_path)
+    assert verify(good, policy).accepted
     for field in dataclasses.fields(cls):
-        result = verify(_object(cls, signer, **{field.name: value}), policy)
-        # None says the same as leaving an optional field out, and None or [] that there are no timestamps.
-        optional = value is None and (field.default is None or field.name == "timestamps")
-        assert optional or not result.accepted, field.name
+        if getattr(good, field.name) is None and value is None:
+            continue  # not a change
+        result = verify(dataclasses.replace(good, **{field.name: value}), policy)
+        if field.name not in _UNSIGNED:
+            assert not result.accepted, field.name
         if field.name == "regulations":
-            assert result.blocking_reasons == ("MALFORMED_ENVELOPE",), field.name
+            assert result.blocking_reasons == ("MALFORMED_ENVELOPE",)
 
 
 @pytest.mark.parametrize("profile", PROFILES)
-def test_an_audience_that_is_not_a_list_is_refused(profile, signer, store, tmp_path):
-    env = _object(AuditEnvelopeV2, signer, audience=5)
+@pytest.mark.parametrize("value", [5, b"buyer", bytearray(b"buyer")], ids=["int", "bytes", "array"])
+def test_an_audience_that_is_not_a_list_is_refused(value, profile, signer, store, tmp_path):
+    env = _object(AuditEnvelopeV2, signer, audience=value)
     result = verify(env, _policy(profile, store, tmp_path))
     assert not result.accepted and "MALFORMED_ENVELOPE" in result.blocking_reasons
 
@@ -537,13 +583,87 @@ def test_an_object_with_other_containers_is_still_read(signer, store):
         assert verify(dataclasses.replace(env, regulations=regulations), policy).accepted
 
 
-def test_a_mistake_in_the_policy_is_not_blamed_on_the_report(signer):
-    policy = VerificationPolicy(now=lambda: NOW)
+def _broken_store(policy: VerificationPolicy) -> None:
     object.__setattr__(policy, "trust_store", {"entries": {}})
-    with pytest.raises(AttributeError):
-        verify(_good("v1", signer), policy)
+
+
+def _broken_age(policy: VerificationPolicy) -> None:
+    object.__setattr__(policy, "max_age", 5)
+
+
+def _broken_entry(policy: VerificationPolicy) -> None:
+    assert policy.trust_store is not None
+    entries = {
+        k: dataclasses.replace(e, not_before="2020-01-01")  # type: ignore[arg-type]
+        for k, e in policy.trust_store.entries.items()
+    }
+    object.__setattr__(
+        policy, "trust_store", dataclasses.replace(policy.trust_store, entries=entries)
+    )
+
+
+@pytest.mark.parametrize("spoil", [_broken_store, _broken_age, _broken_entry])
+@pytest.mark.parametrize("cls", [AuditEnvelope, AuditEnvelopeV2])
+@pytest.mark.parametrize("extra", [False, True], ids=["plain", "extra-receipt-field"])
+def test_a_mistake_in_the_policy_is_not_blamed_on_the_report(cls, extra, spoil, signer, both):
+    """Also not when verify() accepts the report and the strict parser would not."""
+    report = _accepted_report(cls, signer)
+    if extra:
+        report.receipt = {**report.receipt, "note": "x"}
+    policy = VerificationPolicy(trust_store=both, now=lambda: NOW)
+    assert verify(report, policy).accepted
+    spoil(policy)
+    with pytest.raises((TypeError, AttributeError)):
+        verify(report, policy)
+
+
+def test_verify_still_refuses_to_take_anything_but_a_report(both):
     with pytest.raises(TypeError, match="expects an AuditEnvelope"):
-        verify({}, policy)  # type: ignore[arg-type]
+        verify({}, VerificationPolicy(trust_store=both))  # type: ignore[arg-type]
+
+
+def _record_chain(levels: int) -> Any:
+    """A record whose two fields hold the same record, and so on: small in memory, 2**levels leaves."""
+    kind = np.dtype([("a", "O"), ("b", "O")])
+    out: Any = 0
+    for _ in range(levels):
+        cell = np.empty((), dtype=kind)
+        cell["a"] = cell["b"] = out
+        out = cell[()]
+    return out
+
+
+@pytest.mark.parametrize("profile", PROFILES)
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda: np.broadcast_to(np.array("a", dtype="U1000000"), (1_000_000,)),
+        lambda: np.broadcast_to(np.array(b"a", dtype="S1000000"), (1_000_000,)),
+        lambda: _record_chain(60),
+        lambda: memoryview(np.zeros((2, 2))),  # type: ignore[arg-type]
+    ],
+    ids=["wide-text", "wide-bytes", "records", "memoryview"],
+)
+@pytest.mark.parametrize("cls", [AuditEnvelope, AuditEnvelopeV2])
+def test_costly_or_unreadable_arrays_are_refused_at_once(
+    cls, make, profile, signer, both, tmp_path
+):
+    bad = make()
+    for value in ({"x": bad}, bad):
+        env = dataclasses.replace(_accepted_report(cls, signer), result=value)
+        before = time.process_time()
+        result = verify(env, _policy(profile, both, tmp_path))
+        assert result.blocking_reasons == ("MALFORMED_ENVELOPE",)
+        assert verify_trusted(env, both).reasons == ("MALFORMED_REPORT",)
+        assert time.process_time() - before < 2
+
+
+def test_ordinary_arrays_are_still_read(signer, both):
+    """A report.v1 may hold arrays, which are signed as the lists they stand for."""
+    result = {"n": np.arange(4), "t": np.array(["a", "bc"]), "o": np.array([1, "x"], dtype=object)}
+    env = _fairness(result, signer)
+    env.result = result
+    assert verify(env, VerificationPolicy(trust_store=both, now=lambda: NOW)).accepted
 
 
 @pytest.mark.parametrize("extra", [{1: 2, "z": 3}, {10**5000: 1}], ids=["mixed", "huge"])

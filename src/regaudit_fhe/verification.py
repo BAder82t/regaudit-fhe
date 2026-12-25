@@ -26,7 +26,7 @@ Licensed under AGPL-3.0-or-later.
 from __future__ import annotations
 
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from dataclasses import fields as dataclass_fields
 from datetime import datetime, timedelta, timezone
@@ -50,7 +50,6 @@ from .report_v2 import (
     EnvelopeFormatError,
     _assert_plain_json,
     assert_object_size,
-    parse_envelope_strict,
 )
 from .reports import AuditEnvelope, canonical_json, sha256_hex, verify_signature
 from .schemas import STATEMENT_PRIMITIVES
@@ -535,7 +534,7 @@ def _is_untrusted_statement(env: AiRunStatementV2) -> bool:
 def _is_unreadable_object(env: AuditEnvelope | AuditEnvelopeV2 | AiRunStatementV2) -> bool:
     try:
         assert_object_size(env)
-    except (EnvelopeFormatError, AttributeError, RecursionError):
+    except EnvelopeFormatError:
         return True
     return False
 
@@ -589,18 +588,51 @@ def verify(
         return _verify(env, policy, now, fmt)
     except (TypeError, ValueError, LookupError, AttributeError, RecursionError):
         # A field can hold a value that no step above expects, such as a number where a list belongs. That is a refusal.
-        # If the strict parser would take this report, the mistake is not in the report and must stay visible.
-        if _is_malformed_object(env):
+        # If every field has the type it should have, the mistake is in the policy, the trust store or the replay store,
+        # and must stay visible.
+        if _has_malformed_field(env):
             return _malformed_result(policy, now, fmt)
         raise
 
 
-def _is_malformed_object(env: AuditEnvelope | AuditEnvelopeV2 | AiRunStatementV2) -> bool:
+# The fields that the engine compares or looks up. ``report.v1`` does not have all of them.
+_TEXT_FIELDS = (
+    "primitive",
+    "backend",
+    "parameter_set_hash",
+    "issued_at",
+    "issuer",
+    "key_id",
+    "public_key_fingerprint",
+    "deployment_id",
+    "audit_run_id",
+)
+_RECEIPT_TEXT_FIELDS = ("sha256", "signature_alg", "signature_b64", "key_id", "public_key_pem")
+
+
+def _has_malformed_field(env: AuditEnvelope | AuditEnvelopeV2 | AiRunStatementV2) -> bool:
+    """Whether a field holds a value that the engine cannot work with.
+
+    Not whether the strict parser would take the report: :func:`verify` accepts some reports that it refuses.
+    """
     if isinstance(env, AiRunStatementV2):
         return _is_untrusted_object(env)
-    try:
-        assert_object_size(env)  # before to_dict, which copies some fields path by path
-        parse_envelope_strict(env.to_dict())
+    if _is_unreadable_object(env):
+        return True
+    if any(not isinstance(getattr(env, name, ""), str) for name in _TEXT_FIELDS):
+        return True
+    receipt: Any = env.receipt
+    if not isinstance(receipt, Mapping):
+        return True
+    if any(not isinstance(receipt.get(name, ""), str) for name in _RECEIPT_TEXT_FIELDS):
+        return True
+    if isinstance(getattr(env, "audience", None), str | bytes | bytearray):
+        return True  # a list of names; each of these would answer "in" in its own way
+    try:  # what the signature covers can be written down, and the other fields can be copied
+        if isinstance(env, AuditEnvelopeV2):
+            env.sealed_digest()
+        else:
+            canonical_json(env.signed_body())
     except (TypeError, ValueError, LookupError, AttributeError, RecursionError):
         return True
     return False
@@ -646,9 +678,10 @@ def _verify(
     store = policy.trust_store
     view: AiRunV2View | None = None
     # In every profile: an object made without its fields, or too large to serialise, cannot be read.
-    malformed = _is_unreadable_object(env) or (
+    # The stricter check goes first: it stops at the first value that is not plain JSON, without reading it.
+    malformed = (
         policy.profile != "development" and _is_untrusted_object(env)
-    )
+    ) or _is_unreadable_object(env)
     if isinstance(env, AiRunStatementV2):
         if store is None:
             raise VerificationUnavailable(

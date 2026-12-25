@@ -78,7 +78,7 @@ SECURITY_GATE_MODULES: dict[str, dict[str, object]] = {
     },
     "tests/test_ai_run_v2.py": {"min_tests": 139, "why": "report / envelope verification"},
     "tests/test_ai_run_v2_attacks.py": {"min_tests": 729, "why": "report / envelope verification"},
-    "tests/test_input_refusals.py": {"min_tests": 144, "why": "report / envelope verification"},
+    "tests/test_input_refusals.py": {"min_tests": 188, "why": "report / envelope verification"},
     "tests/test_response_mode.py": {"min_tests": 14, "why": "report / envelope verification"},
     "tests/test_key_provider.py": {"min_tests": 5, "why": "report / envelope verification"},
     "tests/test_security_maintenance.py": {

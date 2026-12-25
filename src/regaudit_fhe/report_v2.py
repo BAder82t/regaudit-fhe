@@ -666,10 +666,18 @@ def assert_object_size(env: Any) -> None:
     """Refuse a report object whose fields are too large as JSON, before anything copies or serialises them.
 
     Unlike :func:`_assert_plain_json` this does not judge types or depth: an object may hold a tuple or an array that
-    ``to_dict`` converts. A missing field raises ``AttributeError`` and a value that contains itself ``RecursionError``.
-    A value that can be read only once, such as an iterator, is refused: what is checked must be what is reported.
+    ``to_dict`` converts. A missing field, a value that contains itself and a value that cannot be read are refused. So
+    is one that can be read only once, such as an iterator: what is checked must be what is reported.
     """
-    _measure_size([getattr(env, f.name) for f in dataclass_fields(env)], {})
+    try:
+        _measure_size([getattr(env, f.name) for f in dataclass_fields(env)], {})
+    except EnvelopeFormatError:
+        raise
+    except Exception as exc:
+        # Only the report is read here, so whatever goes wrong is the report's fault.
+        raise EnvelopeFormatError(
+            "BAD_TYPE", f"not a readable report: {type(exc).__name__}: {exc}"
+        ) from exc
 
 
 def _measure_size(value: Any, known: dict[int, tuple[int, Any]]) -> int:
@@ -682,17 +690,23 @@ def _measure_size(value: Any, known: dict[int, tuple[int, Any]]) -> int:
         return len(value) + 2
     if isinstance(value, int):
         return _digits(value)
-    if isinstance(value, np.void):
-        value = value.item()  # a record becomes a tuple
-    if isinstance(value, np.generic):
-        return 1
     if id(value) in known:
         return known[id(value)][0]
     items: Iterable[Any]
-    if isinstance(value, np.ndarray):
+    if isinstance(value, np.void):
+        record = value.item()
+        items = record if isinstance(record, tuple) else (record,)
+    elif isinstance(value, np.generic):
+        return 1
+    elif isinstance(value, np.ndarray):
+        _bounded(2 * int(value.size) + 2)
         if value.dtype.kind in "biufc":
-            return _bounded(2 * int(value.size) + 2)
-        items = value.flat  # objects, text and records: each element has its own size
+            return 2 * int(value.size) + 2
+        if value.dtype.kind != "O":
+            # Text and records have a fixed width, and numpy reads all of it for each element. Text takes 4 bytes a
+            # character.
+            _bounded(int(value.size) * value.dtype.itemsize // 4)
+        items = value.flat  # each element has its own size
     elif isinstance(value, Mapping):
         items = (part for key in value for part in (key, value[key]))
     elif isinstance(value, Collection):
