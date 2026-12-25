@@ -84,8 +84,8 @@ A `TRUSTED` verdict answers the first two only.
    the signature shows who made the claim, and it does not independently verify that an encrypted computation ran.
 5. **Does `parameter_set.security_bits` state a security level that was reached?** **Not provided.** The number is a
    declaration that nothing measures and `verify` never reads, so a valid signature does not substantiate it. The CLI
-   and the server sign `128` for a plaintext run that performed no encryption, and a `192` or `256` can be higher than
-   the parameters support. See [REPORT_FORMAT.md](REPORT_FORMAT.md#what-parameter_set-and-security_bits-mean).
+   and the server sign `0`, because they encrypt nothing (`128` in 0.2.1 and earlier), and a `192` or `256` can be higher
+   than the parameters support. See [REPORT_FORMAT.md](REPORT_FORMAT.md#what-parameter_set-and-security_bits-mean).
 
 Verifier output states this on every verdict: "Encrypted execution not established." and "A signed report can authenticate a claim
 without proving that claim is true." The `regaudit-fhe verify` command writes these to stderr with the rest of the claim labels, and

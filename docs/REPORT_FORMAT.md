@@ -16,7 +16,7 @@ An audit result is wrapped into a regulator-facing, signed JSON envelope.
   "backend": "plaintext",
   "parameter_set": { "...": "..." },
   "parameter_set_hash": "6b8aedc173e2c94e…",
-  "regulations": ["NYC_LL144"],
+  "regulations": [],
   "result": { "demographic_parity_diff": 0.0, "equal_opportunity_diff": -0.333, "predictive_parity_diff": 0.5, "threshold_breached": true },
   "input_commitments": [{ "name": "y_true", "sha256": "a5c4…" }],
   "depth_budget": { "declared": 6, "consumed": 2 },
@@ -54,6 +54,13 @@ deployment or run identity. It remains verifiable, with weaker historical guaran
 documented in [docs/TRUST_SPEC.md](TRUST_SPEC.md) (Appendix C). Unsigned
 SHA-256 receipts are useful for tamper evidence only.
 
+## What `regulations` means
+
+`regulations` is a list of labels chosen by whoever signed the report. It is empty unless they pass `regulations=` to
+`envelope(...)` or `envelope_v2(...)`. A label is not a finding that a rule applies or was met, and `verify` does not act on it.
+Versions 0.0.1 to 0.2.1 filled the list from `REGULATION_MAP` when nothing was passed, so labels in an older report may be
+defaults that nobody chose.
+
 ## What `parameter_set` and `security_bits` mean
 
 `parameter_set` is what the producer declared about the encryption parameters. It is signed, and a valid signature
@@ -61,13 +68,13 @@ only shows that the issuer's key signed those bytes. Nothing in the library chec
 does not read `security_bits`.
 
 **`security_bits` is not a measured cryptographic security level.** A valid signature does not substantiate it. It comes
-from one of three places: the default of `128`, when no `parameter_set` is passed; the number behind the
+from one of three places: the default, `0` for the `plaintext` backend and `128` for any other; the number behind the
 `security_level` name given to `CKKSParams`; or, in versions before 0.3.0, an argument passed to
 `parameter_set_from_ckks_context` or `parameter_set_from_openfhe_context`.
 
 | Where the report came from | What it signs | How to read it |
 |---|---|---|
-| `regaudit-fhe audit`, the HTTP server, `envelope(...)` or `envelope_v2(...)` without a `parameter_set` | `backend: "plaintext"`, `poly_modulus_degree: 0`, an empty chain and `security_bits: 128` | **The signed parameter set describes no encryption.** For `regaudit-fhe audit` and the HTTP server nothing was encrypted. For `envelope(...)` or `envelope_v2(...)` the same values are signed even when the calculation ran on an encrypted backend, because the default parameter set says plaintext. The `128` is a field default, and both schemas require at least 128, so the field cannot say anything else. It is not 128-bit cryptographic protection. |
+| `regaudit-fhe audit`, the HTTP server, `envelope(...)` or `envelope_v2(...)` without a `parameter_set` | `backend: "plaintext"`, `poly_modulus_degree: 0`, an empty chain and `security_bits: 0` (`128` in 0.2.1 and earlier) | **The signed parameter set describes no encryption.** For `regaudit-fhe audit` and the HTTP server nothing was encrypted. For `envelope(...)` or `envelope_v2(...)` the same values are signed even when the calculation ran on an encrypted backend, because the default parameter set says plaintext. The older `128` was a field default, not 128-bit cryptographic protection. |
 | `CKKSParams` with `HEStd_128_classic` | `128` | The chain was compared with the 128-bit limit for `N`, and in 0.3.0 and later a real context was built and the ring dimension and chain were read back from it. The TenSEAL backend builds its context at SEAL's default 128-bit level and is shown to refuse above that limit. The report still cannot show that the producer used that context. |
 | `CKKSParams` with `HEStd_192_classic` or `HEStd_256_classic`, before 0.3.0 | `192` or `256` | **May exceed what the parameters support.** TenSEAL gives no way to ask for these levels, and at `N = 2^14` the default 360-bit chain is above the SEAL limits for them (305 and 237 bits). Do not rely on the number. From 0.3.0 `CKKSParams` refuses these levels. |
 | `parameter_set_from_ckks_context`, before 0.3.0 | The caller's level, a fixed default chain, and `poly_modulus_degree` from the wrapper object | Not read from the context. From 0.3.0 the ring dimension, chain and scale are read from the context, and the level must be the one the backend is shown to enforce. |
@@ -81,8 +88,11 @@ Verifying a report does not show that FHE execution occurred. `backend` is also 
 
 **Reading existing reports.** A report that signs `backend: "plaintext"` with `security_bits: 128` makes no claim of
 encryption, whatever the number says, and it does not show that none took place. Every published version from 0.0.2 to 0.2.1 signs it this way
-by default, so show such a report as "declares a plaintext backend" with "Encrypted execution not established.", and never as "128-bit". The published schemas are not
-changed by this note, and correcting the field itself would need a new schema version.
+by default, so show such a report as "declares a plaintext backend" with "Encrypted execution not established.", and never as "128-bit".
+Later versions sign `0` there and refuse to sign anything else for `plaintext`. Both numbers verify with the same result.
+
+**If you validate reports with your own copy of the JSON Schemas, update it.** The schemas published up to 0.2.1 require at least `128`
+and so refuse a plain report that states `0`. The current ones allow `0` for the `plaintext` backend only, and still accept older reports.
 
 ## How a verdict labels what a report claims
 
@@ -102,7 +112,7 @@ they never change `accepted`, `trust_status`, a reason code or an exit code, and
 
 Two rules go with it. First, **a signed report can authenticate a claim without proving that claim is true**, and successful FHE
 tests in this repository do not by themselves prove that an arbitrary signed report was produced through FHE. Second, the absence
-of encrypted-execution evidence is "not established", never "plaintext". Parameters such as `security_bits: 128` or a depth of 6
+of encrypted-execution evidence is "not established", never "plaintext". Parameters such as `security_bits` or a depth of 6
 are not read as evidence of FHE in either direction. Every verdict today carries "Encrypted execution not established.", because
 no signed field establishes encrypted execution. A later report version could add one with a stated basis; until then these
 labels are the whole answer.

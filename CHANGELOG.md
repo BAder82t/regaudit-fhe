@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **A report names no regulation unless the caller does.** `envelope(...)` and `envelope_v2(...)` used to sign the
+  `REGULATION_MAP` labels, such as `NYC_LL144`, when `regulations` was left out. They now sign an empty list, and so do
+  `regaudit-fhe audit` and the HTTP server's `/v1/audit/*` routes. `regulations=` works as before. To keep the old labels, pass
+  `regulations=REGULATION_MAP["fairness"]` (or the primitive you use). Older reports verify with the same result.
+- **A report on plain data no longer states a security level.** With the `plaintext` backend, `parameter_set.security_bits` is
+  now `0`; it was `128`, a field default, although nothing was encrypted. This covers `envelope(...)`, `envelope_v2(...)`,
+  `ai_run` v1 reports, `regaudit-fhe audit` and the HTTP server. Signing a plaintext parameter set that states another
+  number raises `ValueError`, and so does signing `0` for any other backend. The default for an encrypted backend is still `128`.
+  - Both envelope JSON Schemas now allow `0` for the `plaintext` backend, and still require at least 128 for any other. They
+    accept every report they accepted before. **The schemas published up to 0.2.1 refuse `0`**, so update your copy if you
+    validate reports yourself.
+  - `parameter_set_hash` of a plain report changes, so a pin on it must be updated. Verification does not read
+    `security_bits`: versions 0.1.0 to 0.2.1 verify the new reports, and older reports verify with the same result.
+
 ## 0.3.0 — unreleased
 
 AI-assisted engineering work; not an audit and no production assurance. Report formats, signed fields,

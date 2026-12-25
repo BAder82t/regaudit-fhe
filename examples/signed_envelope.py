@@ -45,18 +45,11 @@ def main() -> int:
     print(f"      public PEM (first line): "
           f"{signer.public_key_pem().splitlines()[1]}\n")
 
-    print("[2/4] Running audit and binding to a parameter set + commitments...")
-    report = rf.audit_fairness(**inputs)  # plaintext path: nothing here is encrypted
-    # The parameter set below is a declaration the signer chooses to make. The audit above
-    # ran on plaintext, and nothing in the signature tells that apart from an encrypted run.
-    params = rf.ParameterSet(backend="tenseal-ckks",
-                             poly_modulus_degree=32768,
-                             multiplicative_depth=6,
-                             coeff_mod_bit_sizes=(60, 40, 40, 40, 40, 40, 40, 60),
-                             scaling_factor_bits=40,
-                             backend_version="0.3.16")
+    print("[2/4] Running audit and binding to the input commitments...")
+    # This audit runs on plaintext, so no parameter_set is passed: the report then states the
+    # "plaintext" backend and security_bits 0. A parameter set is only the signer's declaration.
+    report = rf.audit_fairness(**inputs)
     env = rf.envelope("fairness", report,
-                      parameter_set=params,
                       signer=signer,
                       input_commitments=rf.commitments_for(inputs))
 

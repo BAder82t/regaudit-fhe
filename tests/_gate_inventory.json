@@ -6736,6 +6736,7 @@
     "tests/test_openfhe_register.py",
     "tests/test_params_validation.py",
     "tests/test_phase3a_contract.py",
+    "tests/test_plain_report_claims.py",
     "tests/test_precision_bounds.py",
     "tests/test_primitives_concurrency.py",
     "tests/test_property_based.py",

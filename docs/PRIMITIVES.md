@@ -48,8 +48,8 @@ alone detects accidental change only, because anyone can recompute it.
 | `ew1_cdsf`    | `audit_drift`             | 1                            | 2                        | EU AI Act Art. 15/72, FDA SaMD PCCP, Basel III workflows.                |
 | `ecmd_jps`    | `audit_disagreement`      | 5                            | 5                        | SR 26-2 and OCC Bulletin 2026-13, EU AI Act Art. 15/72, FDA SaMD PCCP workflows. |
 
-Default reports still sign
-older labels such as `OCC_SR_11_7` and `COLORADO_AI_ACT` from `REGULATION_MAP`.
+A report names no regulation unless the caller passes `regulations=`. `REGULATION_MAP` holds suggested labels, and some of
+them are old, such as `OCC_SR_11_7` and `COLORADO_AI_ACT`. Reports signed by 0.2.1 and earlier carry these labels by default.
 
 > **"Spec depth" is a design budget, not a measurement.** It is the
 > multiplicative depth each primitive is *allowed* to consume in the
@@ -160,9 +160,8 @@ A group with no members is refused with a `ValueError` (`group_a has zero member
 same process sees both the inputs and the result: it demonstrates that the encrypted circuit
 matches the plaintext one, not a deployment where the data holder and the evaluator differ.
 `rf.envelope(...)` records `backend: "plaintext"` unless you pass a `parameter_set=`
-(see `examples/signed_envelope.py`), so describe the backend in the parameter set when you
-sign an encrypted-path result. In that default case it also signs `security_bits: 128`, which is a field default
-and not a security level: the signed parameter set describes no encryption, even when the calculation ran on TenSEAL. The number is never measured or checked in any case:
+(see `CKKSParams.to_envelope_parameter_set()`), so describe the backend in the parameter set when you
+sign an encrypted-path result. In that default case it also signs `security_bits: 0`: the signed parameter set describes no encryption, even when the calculation ran on TenSEAL. The number is never measured or checked in any case:
 see [REPORT_FORMAT.md](REPORT_FORMAT.md#what-parameter_set-and-security_bits-mean).
 
 ## Real CKKS benchmarks

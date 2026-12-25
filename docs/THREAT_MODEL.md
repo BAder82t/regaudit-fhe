@@ -103,8 +103,8 @@ Subject ──[CKKS public key]──> Subject encrypts inputs locally
   envelope's `parameter_set` block records these values only when the
   producer passes a parameter set built for the encrypted path. The CLI
   and the server sign `plaintext`, `poly_modulus_degree = 0` and
-  `security_bits = 128`, a field default for a run that performed no
-  encryption.
+  `security_bits = 0`, because nothing is encrypted. Versions up to 0.2.1
+  signed `128` there, a field default.
 - No bootstrapping is invoked; depth budgets are enforced by
   `regaudit_fhe._slot.SlotVec` and asserted by the equivalence-test
   matrix.
