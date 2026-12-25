@@ -71,7 +71,7 @@ SECURITY_GATE_MODULES: dict[str, dict[str, object]] = {
         "why": "report / envelope verification",
     },
     "tests/test_ai_run.py": {"min_tests": 44, "why": "report / envelope verification"},
-    "tests/test_evidence_policy.py": {"min_tests": 39, "why": "report / envelope verification"},
+    "tests/test_evidence_policy.py": {"min_tests": 81, "why": "report / envelope verification"},
     "tests/test_ai_run_verification_cases.py": {
         "min_tests": 44,
         "why": "report / envelope verification",
