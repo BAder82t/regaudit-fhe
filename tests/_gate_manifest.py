@@ -35,7 +35,7 @@ SECURITY_GATE_MODULES: dict[str, dict[str, object]] = {
     "tests/test_replay_policy_floor.py": {"min_tests": 15, "why": "replay protection"},
     "tests/test_replay_shared_and_omitted.py": {"min_tests": 10, "why": "replay protection"},
     "tests/test_replay_migration.py": {"min_tests": 76, "why": "replay protection"},
-    "tests/test_replay_many_processes.py": {"min_tests": 10, "why": "replay protection"},
+    "tests/test_replay_many_processes.py": {"min_tests": 12, "why": "replay protection"},
     # report / envelope verification (verdicts, strict parsing, signatures, tamper, forged and self-signed evidence)
     "tests/test_verification_engine.py": {"min_tests": 91, "why": "report / envelope verification"},
     "tests/test_verify_trusted.py": {"min_tests": 24, "why": "report / envelope verification"},
@@ -113,8 +113,12 @@ SECURITY_GATE_MODULES: dict[str, dict[str, object]] = {
         "why": "storage policy: trust add writes, locks and permissions",
     },
     "tests/test_trust_store_durability.py": {
-        "min_tests": 16,
+        "min_tests": 18,
         "why": "storage policy: durability outcomes, lock and recovery",
+    },
+    "tests/test_smaller_hardening.py": {
+        "min_tests": 33,
+        "why": "smaller hardening of storage, verification, replay, the command line and the server",
     },
     "tests/test_claim_labels_http.py": {
         "min_tests": 3,
