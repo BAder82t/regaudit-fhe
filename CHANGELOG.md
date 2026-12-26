@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.2.2] - unreleased
+
+Security fixes only, for five problems in 0.2.1. No new features. AI-assisted engineering work; not an audit and no
+production assurance. Report formats, schemas, canonicalisation and replay semantics are unchanged. New reports carry
+`0.2.2` as their signer-asserted `algorithm_version` and `library_version`. The `/v1/audit` and `/v1/verify` limits below are
+stricter, and so is the check of a parameter-set pin.
+
+### Security
+
+- **A parameter-set pin is compared with the signed parameters.** It was compared with the hash that the signer states, and an
+  extra member in `parameter_set` hid a wrong hash. An enrolled signer could so sign other parameters than the pinned ones and
+  stay `TRUSTED`. The hash is now computed from `parameter_set`, and a report is refused if that is not possible.
+- **The HTTP server limits four more kinds of costly requests.** See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+  - Request line and headers are limited to 64 KiB, also with `REGAUDIT_FHE_HEADER_TIMEOUT_S=0`. This needs no key to exploit, so
+    update a server that is reachable without a proxy.
+  - An invalid audit input gets at most ten schema errors, not one per element.
+  - Objects count towards `REGAUDIT_FHE_MAX_TOTAL_ELEMENTS` and `REGAUDIT_FHE_VERIFY_MAX_ELEMENTS`, and bodies are parsed outside the
+    event loop. A malformed `/v1/verify` body can now get 503 instead of 422 while the server is busy.
+  - One caller can hold at most a quarter of `REGAUDIT_FHE_MAX_INFLIGHT_BODY_BYTES`, and gets 503 with `"reason": "ingress_share"`
+    beyond that. With
+    `REGAUDIT_FHE_AUTH_BEFORE_BODY=1` the rate limit of `/v1/audit` applies before the body is read.
+
 ## [0.2.1] - 2026-11-01
 
 Availability hardening of the HTTP server (`regaudit-fhe[server]`). AI-assisted engineering work; not an audit and
