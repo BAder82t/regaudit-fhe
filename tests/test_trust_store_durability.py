@@ -7,6 +7,7 @@ filesystem.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import signal
@@ -265,6 +266,106 @@ def test_retire_waits_for_the_trust_add_lock(tmp_path, keys, monkeypatch):
     entries = json.loads(store.read_text())["entries"]
     assert rcs == {"add": 0, "retire": 0}
     assert set(entries) == {"k-0", "k-1"} and entries["k-0"]["status"] == "retired"
+
+
+@posix
+def test_a_revoke_through_a_link_waits_for_an_add_by_the_real_name(tmp_path, keys, monkeypatch):
+    """Both names lead to one store. With a lock per name, the add wrote back the key the revoke had just marked."""
+    store, _ = _seed(tmp_path, keys)
+    elsewhere = tmp_path / "links"
+    elsewhere.mkdir(mode=0o700)
+    link = elsewhere / "current.json"
+    link.symlink_to(store)
+    reached, release = threading.Event(), threading.Event()
+    real = trust_module.TrustStore.from_dict.__func__  # type: ignore[attr-defined]
+
+    def pause(cls: Any, payload: Any) -> Any:
+        if "k-1" in payload.get("entries", {}) and not reached.is_set():
+            reached.set()
+            release.wait(20)
+        return real(cls, payload)
+
+    monkeypatch.setattr(trust_module.TrustStore, "from_dict", classmethod(pause))
+    rcs: dict[str, int] = {}
+    adder = threading.Thread(target=lambda: rcs.__setitem__("add", _add(store, keys[1])))
+    adder.start()
+    assert reached.wait(10)
+    revoke = ["trust", "revoke", "--store", str(link), "--key-id", "k-0"]
+    revoker = threading.Thread(target=lambda: rcs.__setitem__("revoke", cli.main(revoke)))
+    revoker.start()
+    revoker.join(1.5)
+    waited = revoker.is_alive()
+    release.set()
+    adder.join(30)
+    revoker.join(30)
+    monkeypatch.undo()
+    entries = json.loads(store.read_text())["entries"]
+    assert rcs == {"add": 0, "revoke": 0}
+    assert entries["k-0"]["status"] == "compromised" and set(entries) == {"k-0", "k-1"}
+    assert waited and link.is_symlink()
+
+
+@posix
+@pytest.mark.parametrize("edit", ["add", "retire"])
+def test_a_link_that_leads_elsewhere_after_the_wait_is_followed_again(
+    tmp_path, keys, monkeypatch, edit
+):
+    """The edit waited for the lock of the old store and then wrote the new one, which it had not locked."""
+    import fcntl
+
+    first, second = tmp_path / "first", tmp_path / "second"
+    for box in (first, second):
+        box.mkdir(mode=0o700)
+        assert _add(box / "store.json", keys[0]) == 0
+        assert _add(box / "store.json", keys[1]) == 0
+    before = (first / "store.json").read_bytes()
+    link = tmp_path / "current"
+    link.symlink_to(first)
+    through_link = str(link / "store.json")
+    revoke = ["trust", "revoke", "--store", str(second / "store.json"), "--key-id", "k-0"]
+    revoker: list[subprocess.Popen[bytes]] = []
+    real_replace = os.replace
+
+    def replace(a: Any, b: Any) -> None:
+        if not revoker and str(b).startswith(str(second)):
+            revoker.append(
+                subprocess.Popen(  # noqa: S603 - fixed argv
+                    [sys.executable, "-W", "ignore", "-m", "regaudit_fhe.cli", *revoke],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            )
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                revoker[0].wait(3)
+        real_replace(a, b)
+
+    if edit == "add":
+        run = lambda: _add(through_link, keys[2])  # noqa: E731
+    else:
+        run = lambda: cli.main(  # noqa: E731
+            ["trust", "retire", "--store", through_link, "--key-id", "k-1"]
+        )
+    rcs: list[int] = []
+    held = os.open(first, os.O_RDONLY)
+    fcntl.flock(held, fcntl.LOCK_EX)
+    try:
+        editor = threading.Thread(target=lambda: rcs.append(run()))
+        editor.start()
+        editor.join(1.0)
+        assert editor.is_alive()  # it waits for the first store
+        other = tmp_path / "next"
+        other.symlink_to(second)
+        os.replace(other, link)
+        monkeypatch.setattr(os, "replace", replace)
+    finally:
+        os.close(held)
+    editor.join(30)
+    monkeypatch.undo()
+    assert rcs == [0] and revoker[0].wait(30) == 0
+    entries = json.loads((second / "store.json").read_text())["entries"]
+    assert entries["k-0"]["status"] == "compromised"
+    assert ("k-2" in entries) if edit == "add" else (entries["k-1"]["status"] == "retired")
+    assert (first / "store.json").read_bytes() == before
 
 
 # ---- interrupted writer ------------------------------------------------------------------------------------------

@@ -18,6 +18,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 NEW_STORE_MODE = 0o600
+_MAX_REPOINTED = 20
 
 
 class StoreLockError(OSError):
@@ -33,8 +34,12 @@ class DurabilityNotConfirmed(OSError):
 
 
 @contextlib.contextmanager
-def store_lock(path: str | Path) -> Iterator[None]:
+def store_lock(path: str | Path) -> Iterator[str]:
     """Hold an exclusive advisory lock on the store's directory for the read-modify-write.
+
+    That is the directory of the real file, so two edits that reach one store by different names wait for each other.
+    Yields the path of the real file. **Read and write only that path**: a link in ``path`` may lead to another store by
+    the time the lock is granted, and that store is not locked. A link that changed during the wait is followed again.
 
     A directory that does not exist is not locked here; the caller's own checks refuse it. Any other failure to lock,
     including a platform without ``flock``, raises ``StoreLockError`` so the caller refuses to write (never fail-open).
@@ -46,22 +51,29 @@ def store_lock(path: str | Path) -> Iterator[None]:
         raise StoreLockError(
             "this platform has no flock; the trust store cannot be edited safely here"
         ) from exc
-    directory = os.path.dirname(os.path.abspath(path))
-    try:
-        fd = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-    except (FileNotFoundError, NotADirectoryError):
-        yield
-        return
-    except OSError as exc:
-        raise StoreLockError(str(exc)) from exc
-    try:
+    for _ in range(_MAX_REPOINTED):
+        real = os.path.realpath(path)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            fd = os.open(os.path.dirname(real), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        except (FileNotFoundError, NotADirectoryError):
+            yield real
+            return
         except OSError as exc:
             raise StoreLockError(str(exc)) from exc
-        yield
-    finally:
-        os.close(fd)  # closing releases the lock
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                same = os.path.realpath(path) == real and os.path.samestat(
+                    os.stat(os.path.dirname(real)), os.fstat(fd)
+                )
+            except OSError as exc:
+                raise StoreLockError(str(exc)) from exc
+            if same:
+                yield real
+                return
+        finally:
+            os.close(fd)  # closing releases the lock
+    raise StoreLockError("the path keeps leading to another directory")
 
 
 def sync_directory(directory: str | Path) -> None:
