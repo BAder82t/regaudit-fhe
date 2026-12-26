@@ -483,6 +483,21 @@ def _fsync_path(path: str) -> None:
         os.close(fd)
 
 
+def _not_inside_another_call(call: Callable[_P, _T]) -> Callable[_P, _T]:
+    """The lock lets the same thread in again, as a signal handler does. Then sqlite may be in the middle of a write."""
+
+    @functools.wraps(call)
+    def inner(*args: _P.args, **kwargs: _P.kwargs) -> _T:
+        if _ONE_AT_A_TIME._is_owned():  # type: ignore[attr-defined]
+            raise ReplayMigrationRefused(
+                "this thread is already using a replay file, so it cannot migrate one now"
+            )
+        return call(*args, **kwargs)
+
+    return inner
+
+
+@_not_inside_another_call
 @_alone
 def migrate_replay_file(
     path: str | Path,

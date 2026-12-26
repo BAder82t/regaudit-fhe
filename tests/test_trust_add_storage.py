@@ -124,7 +124,7 @@ def test_failure_at_the_swap_leaves_the_old_store_and_no_temp_file(tmp_path, key
     assert _add(store, keys[0]) == 0
     before = store.read_bytes()
 
-    def boom(src: Any, dst: Any) -> None:
+    def boom(src: Any, dst: Any, **where: Any) -> None:
         raise OSError(5, "injected I/O error")
 
     monkeypatch.setattr(os, "replace", boom)

@@ -57,6 +57,7 @@ from ._signing_key import read_private_file as _read_private_file
 from ._storage_policy import acl_problem, file_problem, platform_problem, resolve_file
 from ._store_write import (
     DurabilityNotConfirmed,
+    LockedPath,
     StoreLockError,
     store_lock,
     sync_store,
@@ -462,16 +463,18 @@ def _cmd_keygen(args: argparse.Namespace) -> int:
     return 0
 
 
-def _load_store_payload(path: str) -> dict[str, Any] | None:
-    """The raw ``entries``-form payload of an existing trust store, or None if the file is absent."""
-    if not Path(path).exists():
-        return None
-    payload = loads_strict(Path(path).read_bytes(), max_bytes=MAX_INPUT_BYTES)
+def _load_store_payload(path: str) -> tuple[dict[str, Any], bytes | None]:
+    """The ``entries``-form payload of a trust store and its bytes, or an empty one and None if the file is absent."""
+    try:
+        raw = Path(path).read_bytes()
+    except FileNotFoundError:
+        return {"entries": {}}, None
+    payload = loads_strict(raw, max_bytes=MAX_INPUT_BYTES)
     if not isinstance(payload, dict) or "entries" not in payload:
         raise TrustStoreError(
             f"{path!r} is not an 'entries' trust store; refusing to convert or overwrite it"
         )
-    return payload
+    return payload, raw
 
 
 def _cmd_trust_add(args: argparse.Namespace) -> int:
@@ -548,7 +551,7 @@ def _not_durable_message(store: str, key_id: str | None, exc: OSError) -> str:
     )
 
 
-def _trust_add_locked(args: argparse.Namespace, pem: str, actual: str, locked: str) -> int:
+def _trust_add_locked(args: argparse.Namespace, pem: str, actual: str, locked: LockedPath) -> int:
     """``locked`` is the real file. Everything is read and written there; the name as given is only checked."""
     problem = (
         store_file_problem(args.store)
@@ -566,12 +569,10 @@ def _trust_add_locked(args: argparse.Namespace, pem: str, actual: str, locked: s
     if problem is not None:  # a platform that cannot establish this
         sys.stderr.write(f"warning: strict profiles refuse this store: {problem}\n")
     try:
-        payload = _load_store_payload(locked)
+        payload, base = _load_store_payload(locked)
     except (TrustStoreError, CanonicalError, OSError, RecursionError) as exc:
         sys.stderr.write(f"--store: {exc}\n")
         return 3
-    if payload is None:
-        payload = {"entries": {}}
     entries = payload["entries"]
     if not isinstance(entries, dict):
         sys.stderr.write("--store: 'entries' must be an object\n")
@@ -606,7 +607,9 @@ def _trust_add_locked(args: argparse.Namespace, pem: str, actual: str, locked: s
         sys.stderr.write(f"refused, nothing written: {exc}\n")
         return 2
     try:
-        write_store_atomic(locked, (json.dumps(payload, indent=2) + "\n").encode("utf-8"))
+        write_store_atomic(
+            locked, (json.dumps(payload, indent=2) + "\n").encode("utf-8"), base=base
+        )
     except DurabilityNotConfirmed as exc:
         sys.stderr.write(_not_durable_message(args.store, args.key_id, exc))
         return 3

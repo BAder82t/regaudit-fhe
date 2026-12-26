@@ -113,11 +113,11 @@ SECURITY_GATE_MODULES: dict[str, dict[str, object]] = {
         "why": "storage policy: trust add writes, locks and permissions",
     },
     "tests/test_trust_store_durability.py": {
-        "min_tests": 18,
+        "min_tests": 23,
         "why": "storage policy: durability outcomes, lock and recovery",
     },
     "tests/test_smaller_hardening.py": {
-        "min_tests": 33,
+        "min_tests": 34,
         "why": "smaller hardening of storage, verification, replay, the command line and the server",
     },
     "tests/test_claim_labels_http.py": {

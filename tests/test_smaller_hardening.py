@@ -26,7 +26,7 @@ from regaudit_fhe import _storage_policy, _store_write, cli, reports
 from regaudit_fhe._signing_key import read_private_file
 from regaudit_fhe._trust_lifecycle import migrate
 from regaudit_fhe.ai_run import ai_run_envelope
-from regaudit_fhe.replay import ReplayStateError, SqliteReplayCache
+from regaudit_fhe.replay import ReplayStateError, SqliteReplayCache, migrate_replay_file
 from regaudit_fhe.report_v2 import envelope_v2, parse_envelope, parse_envelope_strict
 from regaudit_fhe.trust import TrustStore, TrustStoreError
 from regaudit_fhe.verification import VerificationPolicy, verify
@@ -297,6 +297,7 @@ def test_the_older_key_mapping_leaves_out_keys_that_are_not_active() -> None:
     assert list(store.as_legacy_dict()) == ["k-0"]
     env = rf.envelope("drift", PLAIN, signer=signers[2])
     assert not rf.verify_receipt(env, trusted_keys=store.as_legacy_dict())
+    assert list(_store(signers[0], parameter_set_pin="a" * 64).as_legacy_dict()) == []
 
 
 # ---- replay store ------------------------------------------------------------------------------------------------
@@ -313,6 +314,25 @@ def test_one_key_cannot_fill_the_replay_store_for_the_others(tmp_path: Path) -> 
     assert cache.record("other", "2", now=NOW, retain=DAY)
     with pytest.raises(ReplayStateError, match="full"):
         cache.record("other", "3", now=NOW, retain=DAY)
+
+
+def test_a_signal_handler_cannot_migrate_in_the_middle_of_a_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Migration opens and closes the file, and that would drop the lock of the record in progress."""
+    path = tmp_path / "replay.db"
+    cache = SqliteReplayCache(path)
+    real, refused = SqliteReplayCache._connect, []
+
+    def interrupted(self: SqliteReplayCache, *args: Any, **kwargs: Any) -> Any:
+        with pytest.raises(ReplayStateError, match="already using a replay file"):
+            migrate_replay_file(path, now=NOW, previous_policy_unknown=True)
+        refused.append(True)
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(SqliteReplayCache, "_connect", interrupted)
+    assert cache.record("k", "1", now=NOW, retain=DAY)
+    assert refused
 
 
 # ---- verification ------------------------------------------------------------------------------------------------

@@ -565,7 +565,9 @@ class TrustStore:
             expected_keys = {k: e.public_key_pem for k, e in self.entries.items()}
             expected_revoked = frozenset(k for k, e in self.entries.items() if e.status != "active")
             expected_pins = {
-                k: e.parameter_set_pin for k, e in self.entries.items() if e.parameter_set_pin
+                k: e.parameter_set_pin
+                for k, e in self.entries.items()
+                if e.parameter_set_pin is not None
             }
             if (
                 dict(self.keys) != expected_keys
@@ -704,7 +706,9 @@ class TrustStore:
             keys={k: e.public_key_pem for k, e in entries.items()},
             revoked=frozenset(k for k, e in entries.items() if e.status != "active"),
             parameter_set_pins={
-                k: e.parameter_set_pin for k, e in entries.items() if e.parameter_set_pin
+                k: e.parameter_set_pin
+                for k, e in entries.items()
+                if e.parameter_set_pin is not None
             },
             entries=entries,
             as_of=as_of,
@@ -753,10 +757,12 @@ class TrustStore:
         :func:`regaudit_fhe.verify_envelope` and :func:`verify_receipt`.
 
         That mapping cannot say that a key is revoked, compromised or retired, so such keys are left out and their reports are
-        refused."""
+        refused. The same goes for a key with a parameter-set pin. It also cannot say which issuer name, primitives or
+        deployments a key is limited to: use the store itself for that."""
         return {
             key_id: pem
             for key_id, pem in self.keys.items()
             if key_id not in self.revoked
+            and key_id not in self.parameter_set_pins
             and getattr(self.entry(key_id), "status", "active") == "active"
         }

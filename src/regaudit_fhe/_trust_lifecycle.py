@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from ._keys import spki_fingerprint
-from ._store_write import store_lock, sync_directory
+from ._store_write import LockedPath, StoreChangedError, store_lock, sync_directory
 from ._time import parse_rfc3339
 from .canonical import CanonicalError, loads_strict
 from .trust import (
@@ -226,11 +226,16 @@ def _write_atomic(path: str, data: bytes, expected_old: bytes, mode: int) -> Non
         backup_tmp = stage(expected_old, mode)
         if target.read_bytes() != expected_old:
             raise LifecycleRefused("the trust store changed while this edit was prepared; retry")
-        os.replace(backup_tmp, backup)
-        os.replace(new_tmp, target)
-        sync_directory(
-            directory
-        )  # DurabilityNotConfirmed: the new store is in place but not confirmed durable
+        if isinstance(path, LockedPath):
+            try:
+                path.put(new_tmp, expected_old, backup=(backup_tmp, BACKUP_SUFFIX))
+            except StoreChangedError as exc:
+                raise LifecycleRefused(str(exc)) from exc
+            path.confirm()  # DurabilityNotConfirmed: the new store is in place but not confirmed durable
+        else:
+            os.replace(backup_tmp, backup)
+            os.replace(new_tmp, target)
+            sync_directory(directory)
     finally:
         for tmp in tmp_paths:
             with contextlib.suppress(OSError):
@@ -256,7 +261,7 @@ def _mutate(
 
 def _mutate_locked(
     path: str,
-    locked: str,
+    locked: LockedPath,
     key_id: str,
     now: datetime,
     change: Callable[[dict[str, Any], datetime], None],
@@ -298,7 +303,9 @@ def _mutate_locked(
     except TrustStoreError as exc:
         raise LifecycleRefused(f"refused, nothing written: {exc}") from exc
     data = (_dump(payload)).encode("utf-8")
-    _write_atomic(real, data, raw, mode)
+    if real != locked:  # a link was put in place of the file after the lock was taken
+        raise LifecycleRefused("the trust store changed while this edit was prepared; retry")
+    _write_atomic(locked, data, raw, mode)
     return {
         "key_id": key_id,
         "before": before,
