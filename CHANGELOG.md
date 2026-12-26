@@ -35,6 +35,21 @@ store with `trust add`. Any replay file written by a published version is refuse
     event loop. A malformed `/v1/verify` body can now get 503 instead of 422 while the server is busy.
   - One caller can hold at most a quarter of `REGAUDIT_FHE_MAX_INFLIGHT_BODY_BYTES`, and gets 503 with `"reason": "ingress_share"`
     beyond that. The rate limit of `/v1/audit` now applies before the body is read.
+- **Smaller changes to verification.** These refuse or mention more than before:
+  - A timestamp verifier is called for at most 16 timestamps, and not for a report whose signature is wrong.
+  - A `report.v1` report must name `Ed25519` as its algorithm, and a primitive that exists if the trust entry lists none. Members
+    of it that nothing reads give the informational code `UNSIGNED_MEMBERS_IGNORED`, and a refusal under a strict profile.
+  - If a key has a `not_before` date, a report dated in the future is refused.
+  - `verify_envelope` and `verify_envelope_or_raise` with `require_verified_timestamp` also refuse a report without a timestamp.
+  - `TrustStore.as_legacy_dict` leaves out keys that are retired, revoked or compromised.
+- **Smaller changes to stored files.** The owner of `/` is checked, and a volume that ignores file ownership is refused. A refusal
+  says that the file must be replaced, see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#replacing-a-file-that-others-could-change).
+  `evaluate --policy` checks who could change the policy file. `trust migrate` warns if others could have changed the source. An
+  edit of a trust store waits at most 30 seconds for its lock. One key can use at most 90 % of the replay store.
+- **Smaller changes to the command line and server.** `verify` exits with 2 if revocation files are given while revocation is off.
+  The server does not start with a replay file while replay checking is off. It limits `/v1/verify` bodies to 4 MiB, disconnects
+  a client that does not read its answer for 10 seconds, accepts only short plain request IDs, writes plain ASCII logs, and does
+  not take the client address from a header.
 
 ### Added
 

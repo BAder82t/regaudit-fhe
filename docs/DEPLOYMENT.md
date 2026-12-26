@@ -42,7 +42,7 @@ All configuration is supplied via environment variables.
 | ------------------------------------- | ------------- | ----------------------------------------------------------------------- |
 | `REGAUDIT_FHE_API_KEYS`               | (empty)       | `<key>:<scope1,scope2>;<key>:<scope>` — bearer-token allow-list.        |
 | `REGAUDIT_FHE_DEV_MODE`               | `0`           | `1` disables auth. Use only on a development workstation.               |
-| `REGAUDIT_FHE_MAX_BODY_BYTES`         | `1048576`     | HTTP body size limit (1 MiB default).                                   |
+| `REGAUDIT_FHE_MAX_BODY_BYTES`         | `1048576`     | HTTP body size limit (1 MiB default). `/v1/verify` never accepts more than 4 MiB. |
 | `REGAUDIT_FHE_RATE_LIMIT_PER_MIN`     | `60`          | Per-key tokens-per-minute for the in-process token bucket.              |
 | `REGAUDIT_FHE_REQUEST_TIMEOUT_S`      | `30`          | Per-request timeout. Exceeding returns 504 and cancels the request (see "Resource bounds"). |
 | `REGAUDIT_FHE_CORS_ORIGINS`           | (empty)       | Comma-separated CORS allow-list. Empty = no cross-origin response.      |
@@ -51,7 +51,7 @@ All configuration is supplied via environment variables.
 | `REGAUDIT_FHE_PROFILE`                | `development` | `development`, `confidential`, `high-assurance` or `secure-v1`. Anything else aborts startup. |
 | `REGAUDIT_FHE_VERIFIER_ID`            | (empty)       | This verifier's audience identifier (required for `high-assurance`). |
 | `REGAUDIT_FHE_MAX_AGE_S`              | (empty)       | Refuse reports older than this many seconds. Must be positive and finite; required outside development. |
-| `REGAUDIT_FHE_REPLAY_DB`              | (empty)       | sqlite path for the **local** persistent replay cache. |
+| `REGAUDIT_FHE_REPLAY_DB`              | (empty)       | sqlite path for the **local** persistent replay cache. The server does not start if this is set and `REGAUDIT_FHE_REPLAY_MODE` is `off`. |
 | `REGAUDIT_FHE_REPLAY_MODE`            | `off`         | `off`, `check` (look up only) or `record` (record at verification time). Required, with a persistent cache, outside development. |
 | `REGAUDIT_FHE_TRUSTED_PROXIES`        | (empty)       | IPs/CIDRs allowed to vouch for a forwarded client. Used only by the development self-signed exposure check. |
 | `REGAUDIT_FHE_MAX_ARRAY_ELEMENTS`     | `131072`      | Longest JSON array (and member count of any object) `/v1/audit` accepts. Over it: 413 `INPUT_LIMIT_EXCEEDED`. |
@@ -67,7 +67,7 @@ All configuration is supplied via environment variables.
 | `REGAUDIT_FHE_AUTH_BEFORE_BODY`       | `1`           | `1` authenticates `/v1/audit` callers before the body is read and parsed; `0` keeps the 0.2 order, in which the body is read and parsed first. Any other value is refused at startup (see "Authentication order"). |
 | `REGAUDIT_FHE_VERIFY_MAX_JSON_DEPTH`  | `16`          | Deepest nesting `/v1/verify` accepts (the `{"envelope": ...}` wrapper is depth 1; a genuine envelope is depth 4 or less). Minimum 8. |
 | `REGAUDIT_FHE_VERIFY_MAX_ELEMENTS`    | `65536`       | Longest array / widest object, total array elements, and number of objects, in a `/v1/verify` body (a genuine envelope has fewer than 20 members per container). Minimum 1024. |
-| `REGAUDIT_FHE_HEADER_TIMEOUT_S`       | `10`          | `serve` only. Close a connection that has not finished its request headers in this time. `0` disables. Request line and headers over 64 KiB always close the connection. |
+| `REGAUDIT_FHE_HEADER_TIMEOUT_S`       | `10`          | `serve` only. Close a connection that has not finished its request headers in this time. `0` disables. Request line and headers over 64 KiB always close the connection. So does a client that does not read its answer for 10 seconds. |
 | `REGAUDIT_FHE_TIMEOUT_KEEP_ALIVE_S`   | `5`           | `serve` only. Idle keep-alive timeout.                                  |
 | `REGAUDIT_FHE_LIMIT_CONCURRENCY`      | `256`         | `serve` only. uvicorn `--limit-concurrency`: connections/tasks beyond it get an immediate 503. `0` disables. |
 | `REGAUDIT_FHE_TIMEOUT_GRACEFUL_SHUTDOWN_S` | `20`     | `serve` only. Seconds to let in-flight requests finish on shutdown. `0` waits forever. |
@@ -139,8 +139,9 @@ reports `consumption: NOT_CHECKED`. Every replay-checked response also reports
 `replay_durable` (`false` for the in-memory cache, whose records are lost when the
 process exits, and, in the unreleased 0.3.0 source only, for a sqlite file that fails the storage check below).
 
-Every request gets an `X-Request-Id` (echoed if supplied; generated
-otherwise). Every response carries the same value.
+Every request gets an `X-Request-Id`. A supplied value is echoed if it has 1 to 128
+characters from `A-Z a-z 0-9 . _ : / + = @ -`; otherwise the server generates one.
+Every response carries the same value.
 
 ---
 
@@ -154,6 +155,9 @@ audit payloads may carry PHI/PII.
 
 Forward stdout to your aggregator (Loki, Datadog, CloudWatch). `serve` sets the uvicorn log level to `info`; keep it there. The
 request and response bodies are not logged by the server's own logger.
+
+Lines are plain ASCII: other characters are written as JSON `\u` escapes. `client` is the address of the
+connection. `serve` does not take it from `X-Forwarded-For`, so behind a proxy it is the address of the proxy.
 
 ---
 
@@ -566,6 +570,31 @@ Anything else is refused: `verify` will exit with code 3. `serve` will not start
 This would stop other unprivileged accounts and that is all it does. The records are not authenticated. A process running as the same account, an administrator, or someone restoring an older copy can still remove a record. The verifier would not know. A report it refused would then be able to be accepted again. A way to prevent this would be to have an independent store. This version does not have it.
 
 These are the limits of the checks. They apply to the trust store as well. Windows is refused in strict profiles due to the inability to establish the owner and permissions. Any ACL on macOS that allows any user except this account or root to change the file or a directory above it is refused. An ACL that cannot be read is also refused. An ACL entry that allows write in Linux shows in the group bits and is refused. This was tried with real user and group entries on files and directories in one container using overlayfs. Other filesystems have not been tried. Other Unix systems are refused like Windows. `trust add`, `trust retire`, `trust revoke`, `trust scope`, and `replay migrate` still work on these systems without these checks. The owner and mode the client sees might be different than what the server enforces when using a network filesystem. The `flock`-style behaviour is also different. Therefore, this is not supported. A custom `ReplayCache` object is responsible for its own storage.
+
+## Replacing a file that others could change
+
+A refusal that names the mode or a second name of a file means that another account could have opened that file.
+`chmod` alone is not enough: a program that opened the file earlier can still write to it. Correct the folder first,
+then put a new copy in its place.
+
+1. Stop every program that uses the file. For a replay file, that is every verifier that shares it.
+2. Check the content. Compare a trust store with the keys that you enrolled. The content of a replay file cannot be
+   checked this way: records may have been removed, so a report may be accepted again.
+3. Copy it to a new file in the same folder and move that over the old one:
+
+   ```bash
+   umask 077
+   cp store.json store.json.new && mv store.json.new store.json
+   ```
+
+   For a replay file, do this only if there is no `-journal`, `-wal` or `-shm` file beside it. If there is one, open
+   the file once with the version that wrote it, so that SQLite finishes the last write, and stop that program again.
+4. Start the programs again.
+
+A private key that another account could read must be replaced, not copied: make a new key, enroll it, and revoke the
+old one.
+
+---
 
 ## Upgrading with an existing replay file
 

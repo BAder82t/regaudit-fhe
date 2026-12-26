@@ -133,7 +133,8 @@ Subject ──[CKKS public key]──> Subject encrypts inputs locally
 - `input_commitments[].sha256` are hashes of the inputs the issuer chose to
   commit to, taken over the payload the caller supplied by name. Someone
   holding the same inputs can compare them. They do not show that the inputs
-  were encrypted, and the HTTP server's path does not produce them.
+  were encrypted, and the HTTP server's path does not produce them. They have
+  no salt, so someone who can guess a small input can check the guess.
 - Optional `timestamp.token_b64` field carries an RFC 3161 TSA
   response when an external timestamp authority is wired into the
   signer. Without a verified token, a timestamp in a report is the signer's

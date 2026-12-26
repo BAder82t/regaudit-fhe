@@ -114,6 +114,10 @@ SECURITY_GATE_MODULES: dict[str, dict[str, object]] = {
         "min_tests": 18,
         "why": "storage policy: durability outcomes, lock and recovery",
     },
+    "tests/test_smaller_hardening.py": {
+        "min_tests": 31,
+        "why": "smaller hardening of storage, verification, replay, the command line and the server",
+    },
     "tests/test_claim_labels_http.py": {
         "min_tests": 3,
         "why": "verification output over HTTP: default body unchanged, the assessment only in v2, /version not suggesting encryption",
