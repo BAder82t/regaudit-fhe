@@ -1132,6 +1132,7 @@
   "tests/test_evidence_policy.py": {
    "functions": {
     "test_a_policy_cannot_enrol_an_issuer": "71a52f89b5a5afdb731c2ad1730e02fe593b506b7b890d8e649a66d8cad0dd6e",
+    "test_a_report_object_that_reads_differently_each_time_is_judged_on_what_was_verified": "c62ce948a167525a3095fe7bb71acd48d340bc6f3e0f1f356ffdef718f076113",
     "test_a_report_of_another_primitive_is_refused": "ad8eac60f72fc62421162949e1c86f00ab88efdd52e33110c56b70b488ae4602",
     "test_accept_when_trusted_and_every_rule_holds": "97dd2f3ba2715ac4e26b436c92a0d822908135879bf642c0e703e0d3c2ebf2a5",
     "test_bad_policies_are_refused_never_defaulted": "78edf838eb397f3b4e0781e48cb8c8bd4ef5e17c3af43d66408edd1310d4c59c",
@@ -1155,6 +1156,8 @@
    },
    "ids": [
     "test_a_policy_cannot_enrol_an_issuer",
+    "test_a_report_object_that_reads_differently_each_time_is_judged_on_what_was_verified[False]",
+    "test_a_report_object_that_reads_differently_each_time_is_judged_on_what_was_verified[True]",
     "test_a_report_of_another_primitive_is_refused",
     "test_accept_when_trusted_and_every_rule_holds",
     "test_bad_policies_are_refused_never_defaulted[doc0]",
@@ -2956,6 +2959,32 @@
    ],
    "tier": "security"
   },
+  "tests/test_replay_many_processes.py": {
+   "functions": {
+    "test_a_forked_child_can_use_the_file_while_the_parent_has_it_open": "d765c7430837e3e4ef572731890fca348fe57bb353fb84f9b114bb3ce4dc37a6",
+    "test_an_exception_from_a_signal_handler_does_not_block_later_calls": "ad81fc9255b219d5c51df149de0d36fcfc3ca9cb530b7c9de71347473b97cac6",
+    "test_every_report_is_accepted_once_and_stays_recorded": "bcb8f23a23b1254bb4687aaf612a13564f015077c63d35d0a0c281dfed8f0279",
+    "test_forking_while_other_threads_record_leaves_the_child_able_to_record": "cbb44e3e134f9a2ce5a3a8dc88ea0894791da089554fe9d07e019a20398101c8",
+    "test_no_other_use_of_the_file_takes_the_lock_from_a_record_in_progress": "fa2f0a7eca6aaee1ee38b635442e074dfbbeb6fff59e33f18e2978294f6e2909",
+    "test_nothing_opens_the_file_outside_sqlite_once_it_exists": "43f256262f16ee86c713a2fd9ae22db7b761f9434e100162a112ffb08c69a430",
+    "test_only_one_connection_of_a_process_is_open_at_a_time": "ba188a8324e598a0bd14e08f66dee07de17aecca45e1e68de853278a9558f70a"
+   },
+   "ids": [
+    "test_a_forked_child_can_use_the_file_while_the_parent_has_it_open",
+    "test_an_exception_from_a_signal_handler_does_not_block_later_calls",
+    "test_every_report_is_accepted_once_and_stays_recorded[0]",
+    "test_every_report_is_accepted_once_and_stays_recorded[60000]",
+    "test_forking_while_other_threads_record_leaves_the_child_able_to_record",
+    "test_no_other_use_of_the_file_takes_the_lock_from_a_record_in_progress[_durable]",
+    "test_no_other_use_of_the_file_takes_the_lock_from_a_record_in_progress[_migrate]",
+    "test_no_other_use_of_the_file_takes_the_lock_from_a_record_in_progress[_second_cache]",
+    "test_no_other_use_of_the_file_takes_the_lock_from_a_record_in_progress[_seen]",
+    "test_no_other_use_of_the_file_takes_the_lock_from_a_record_in_progress[_status]",
+    "test_nothing_opens_the_file_outside_sqlite_once_it_exists",
+    "test_only_one_connection_of_a_process_is_open_at_a_time"
+   ],
+   "tier": "security"
+  },
   "tests/test_replay_migration.py": {
    "functions": {
     "test_a_damaged_policy_record_fails_closed": "e195625e21a12c7ba6a150a50b6fc312fb205f44a027dfd3a86ce52545cfb80a",
@@ -3975,6 +4004,7 @@
   },
   "tests/test_schema_validation.py": {
    "functions": {
+    "test_a_payload_that_breaks_the_schema_everywhere_gives_a_few_errors_not_one_per_element": "7b3ee9bad9b8b8a7e91e279e3b2bfb588ba18dd97d47d116d89d98ac54657e16",
     "test_bundle_includes_thirteen_schemas": "94544bb6f9d012f26d4505de4a330e6472e7db64f73111e146607d040e3dbbf9",
     "test_calibration_score_array_must_be_nonempty": "65b32abdb8d4d5e02c1fc41fb9f8e98c20a6a7bfacd206f948b13b907b404a32",
     "test_cli_dispatch_rejects_invalid_input": "94c3e1777fb15521bf920a9c7b09d5cbe1ea9d4d304b1da31b601e9829b255e0",
@@ -3999,6 +4029,7 @@
     "test_valid_input_passes_validation": "63cca40dfc5ee3d95ab4595e7c7bcf1ae350a865332edd05a2f9dc9fcb27f348"
    },
    "ids": [
+    "test_a_payload_that_breaks_the_schema_everywhere_gives_a_few_errors_not_one_per_element",
     "test_bundle_includes_thirteen_schemas",
     "test_calibration_score_array_must_be_nonempty",
     "test_cli_dispatch_rejects_invalid_input",
@@ -5226,6 +5257,8 @@
   },
   "tests/test_trust_store_durability.py": {
    "functions": {
+    "test_a_link_that_leads_elsewhere_after_the_wait_is_followed_again": "7c1c79013821b8c53e1e0fc2767f14d0b781b1ab13764fe0c402869efbd57846",
+    "test_a_revoke_through_a_link_waits_for_an_add_by_the_real_name": "3c953b3ed84862dc9af33aa3fe454e410220934fb8fda7f475fa53e8d032436e",
     "test_directory_without_read_permission_is_refused_not_locked_around": "12bee1f264564f8bf5f464ed594d597a1345ad26a4bf56092df61efd3c087ab3",
     "test_no_flock_platform_refuses_instead_of_running_unlocked": "f3915a38c5520d4ffff777462e0be4d415d5684392a5f972c055f3ffb8416b77",
     "test_only_lock_errors_are_labelled_cannot_lock": "0179d04508846374b88a31317dbfbf311a0212c24a905de65b77da0a5ca91d24",
@@ -5239,6 +5272,9 @@
     "test_unconfirmed_write_is_not_reported_by_lifecycle_as_nothing_written": "679d9c5c5165c7c9a6dd17c952bbfa4bb52e8d9238a04b8e1430fd78c8525e05"
    },
    "ids": [
+    "test_a_link_that_leads_elsewhere_after_the_wait_is_followed_again[add]",
+    "test_a_link_that_leads_elsewhere_after_the_wait_is_followed_again[retire]",
+    "test_a_revoke_through_a_link_waits_for_an_add_by_the_real_name",
     "test_directory_without_read_permission_is_refused_not_locked_around",
     "test_no_flock_platform_refuses_instead_of_running_unlocked",
     "test_only_lock_errors_are_labelled_cannot_lock",
@@ -5476,6 +5512,9 @@
   "tests/test_verification_engine.py": {
    "functions": {
     "test_a_forgery_cannot_burn_a_genuine_audit_run_id": "8645092946a6273e4ab3ed0ab60e37b7ad41dc4f0c10514a88162aa2972a82ce",
+    "test_a_pin_compares_the_signed_parameters_not_the_hash_the_signer_states": "dcb64e6edf65f3d9366f5d96ac34f6ceda5a4569d36240311f5b4cf0462256db",
+    "test_a_pin_holds_in_the_older_v1_functions": "00e16f9f909ffcbf1129fe580f8b7fce82d8972884b3924ca8d5bf9f86159e7e",
+    "test_a_pin_refuses_parameters_whose_hash_cannot_be_computed": "7a0e1b71ecc3bc8370e5928956d1664fd080a330976969c74dc73443313b3bb3",
     "test_a_token_over_a_different_signed_artifact_does_not_verify": "8595b217ff8b1b548d9e54c166019c5d1244ea6263abc7a1bdd0dd003625955d",
     "test_accepted_is_true_only_for_trusted": "5029c1a2450f117eaee65eba498b472947d78cc276151834f135c9d640552d6f",
     "test_active_key_before_not_before_is_refused": "86030a634e2d3ccc0feffe2476b5d57f3bf49e071332af3d19484c3ac3753a2b",
@@ -5538,6 +5577,20 @@
    },
    "ids": [
     "test_a_forgery_cannot_burn_a_genuine_audit_run_id",
+    "test_a_pin_compares_the_signed_parameters_not_the_hash_the_signer_states[change0-confidential]",
+    "test_a_pin_compares_the_signed_parameters_not_the_hash_the_signer_states[change0-development]",
+    "test_a_pin_compares_the_signed_parameters_not_the_hash_the_signer_states[change0-high-assurance]",
+    "test_a_pin_compares_the_signed_parameters_not_the_hash_the_signer_states[change0-secure-v1]",
+    "test_a_pin_compares_the_signed_parameters_not_the_hash_the_signer_states[change1-confidential]",
+    "test_a_pin_compares_the_signed_parameters_not_the_hash_the_signer_states[change1-development]",
+    "test_a_pin_compares_the_signed_parameters_not_the_hash_the_signer_states[change1-high-assurance]",
+    "test_a_pin_compares_the_signed_parameters_not_the_hash_the_signer_states[change1-secure-v1]",
+    "test_a_pin_compares_the_signed_parameters_not_the_hash_the_signer_states[change2-confidential]",
+    "test_a_pin_compares_the_signed_parameters_not_the_hash_the_signer_states[change2-development]",
+    "test_a_pin_compares_the_signed_parameters_not_the_hash_the_signer_states[change2-high-assurance]",
+    "test_a_pin_compares_the_signed_parameters_not_the_hash_the_signer_states[change2-secure-v1]",
+    "test_a_pin_holds_in_the_older_v1_functions",
+    "test_a_pin_refuses_parameters_whose_hash_cannot_be_computed",
     "test_a_token_over_a_different_signed_artifact_does_not_verify",
     "test_accepted_is_true_only_for_trusted",
     "test_active_key_before_not_before_is_refused",
@@ -5748,6 +5801,7 @@
     "tests/test_release_workflow_shell.py",
     "tests/test_replay_expiry_edge.py",
     "tests/test_replay_local.py",
+    "tests/test_replay_many_processes.py",
     "tests/test_replay_migration.py",
     "tests/test_replay_policy_floor.py",
     "tests/test_replay_shared_and_omitted.py",
@@ -5842,6 +5896,7 @@
     "tests/test_published_0_1_0_vectors.py",
     "tests/test_replay_expiry_edge.py",
     "tests/test_replay_local.py",
+    "tests/test_replay_many_processes.py",
     "tests/test_replay_migration.py",
     "tests/test_replay_policy_floor.py",
     "tests/test_replay_shared_and_omitted.py",
@@ -5915,6 +5970,7 @@
     "tests/test_published_0_1_0_vectors.py",
     "tests/test_replay_expiry_edge.py",
     "tests/test_replay_local.py",
+    "tests/test_replay_many_processes.py",
     "tests/test_replay_policy_floor.py",
     "tests/test_replay_shared_and_omitted.py",
     "tests/test_report_v2.py",
@@ -5977,6 +6033,7 @@
     "tests/test_published_0_1_0_vectors.py",
     "tests/test_replay_expiry_edge.py",
     "tests/test_replay_local.py",
+    "tests/test_replay_many_processes.py",
     "tests/test_replay_policy_floor.py",
     "tests/test_replay_shared_and_omitted.py",
     "tests/test_report_v2.py",
@@ -6053,6 +6110,7 @@
     "tests/test_published_0_1_0_vectors.py",
     "tests/test_replay_expiry_edge.py",
     "tests/test_replay_local.py",
+    "tests/test_replay_many_processes.py",
     "tests/test_replay_migration.py",
     "tests/test_replay_policy_floor.py",
     "tests/test_replay_shared_and_omitted.py",

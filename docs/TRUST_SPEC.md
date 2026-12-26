@@ -82,7 +82,8 @@ matches **all** of:
 4. (v2) the signed `deployment_id` is in the entry's allowed deployments, if
    the entry restricts them;
 5. the primitive is in the entry's allowed primitives, if restricted;
-6. the entry's parameter-set pin, if present, equals `parameter_set_hash`;
+6. the entry's parameter-set pin, if present, equals both `parameter_set_hash` and the hash computed from the
+   signed `parameter_set`; if it cannot be computed, the report is refused;
 7. the key status is acceptable for the chronology available (§4).
 
 Embedding a key in the envelope is a convenience for self-consistency checks

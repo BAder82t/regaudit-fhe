@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 — release candidate 4, frozen 2026-12-26 for outside review; not published
+## 0.3.0 — release candidate 5, frozen 2026-12-26 for outside review; not published
 
 AI-assisted engineering work; not an audit and no production assurance. Report formats, signed fields and
 canonicalisation are unchanged, apart from the additive `ai_run` primitive under Added. Two default signed values change, and the
@@ -12,6 +12,29 @@ nothing in it is security-qualified before then.
 
 **Before upgrading, read [docs/MIGRATION_0.3.md](docs/MIGRATION_0.3.md). Under `confidential` and `high-assurance`, a trust store without issuers is refused and `trust migrate` does not satisfy them: build a new
 store with `trust add`. Any replay file written by a published version is refused until you migrate it.**
+
+### Security fixes since release candidate 4
+
+- **Two verifier processes can share one replay file again without losing records.** Under a strict profile every use of the
+  replay file opened and closed it for the storage check. On Linux and macOS this drops the file locks of the whole process, so
+  with several processes and threads the same report could be accepted twice and accepted records could be lost. No published
+  version has this problem. The check no longer opens the file, and within one process only one thread at a time uses replay
+  files, so other threads wait for it. If your own code reads the replay file, do it from another process.
+- **A parameter-set pin is compared with the signed parameters.** It was compared with the hash that the signer states, and an
+  extra member in `parameter_set` hid a wrong hash. An enrolled signer could so sign other parameters than the pinned ones and
+  stay `TRUSTED`. The hash is now computed from `parameter_set`, and a report is refused if that is not possible.
+- **`trust add`, `retire`, `revoke` and `scope` wait for each other when they reach one store by different names.** The lock was on
+  the folder of the path as given, so an edit through a symbolic link could undo a revocation made at the same time.
+- **`evaluate_evidence` reads the report once.** A Python report object that reads differently each time could be verified as
+  signed and then judged on other values. Reports passed as text or bytes were not affected.
+- **The HTTP server limits four more kinds of costly requests.** See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+  - Request line and headers are limited to 64 KiB, also with `REGAUDIT_FHE_HEADER_TIMEOUT_S=0`. This needs no key to exploit, so
+    update a server that is reachable without a proxy.
+  - An invalid audit input gets at most ten schema errors, not one per element.
+  - Objects count towards `REGAUDIT_FHE_MAX_TOTAL_ELEMENTS` and `REGAUDIT_FHE_VERIFY_MAX_ELEMENTS`, and bodies are parsed outside the
+    event loop. A malformed `/v1/verify` body can now get 503 instead of 422 while the server is busy.
+  - One caller can hold at most a quarter of `REGAUDIT_FHE_MAX_INFLIGHT_BODY_BYTES`, and gets 503 with `"reason": "ingress_share"`
+    beyond that. The rate limit of `/v1/audit` now applies before the body is read.
 
 ### Added
 

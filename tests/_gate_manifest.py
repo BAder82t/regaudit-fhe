@@ -35,8 +35,9 @@ SECURITY_GATE_MODULES: dict[str, dict[str, object]] = {
     "tests/test_replay_policy_floor.py": {"min_tests": 15, "why": "replay protection"},
     "tests/test_replay_shared_and_omitted.py": {"min_tests": 10, "why": "replay protection"},
     "tests/test_replay_migration.py": {"min_tests": 76, "why": "replay protection"},
+    "tests/test_replay_many_processes.py": {"min_tests": 12, "why": "replay protection"},
     # report / envelope verification (verdicts, strict parsing, signatures, tamper, forged and self-signed evidence)
-    "tests/test_verification_engine.py": {"min_tests": 77, "why": "report / envelope verification"},
+    "tests/test_verification_engine.py": {"min_tests": 91, "why": "report / envelope verification"},
     "tests/test_verify_trusted.py": {"min_tests": 24, "why": "report / envelope verification"},
     "tests/test_valid_signature_is_not_trusted_signer.py": {
         "min_tests": 5,
@@ -46,7 +47,7 @@ SECURITY_GATE_MODULES: dict[str, dict[str, object]] = {
     "tests/test_report_v2_vectors.py": {"min_tests": 41, "why": "report / envelope verification"},
     "tests/test_canonical_v2.py": {"min_tests": 25, "why": "report / envelope verification"},
     "tests/test_schema_v2.py": {"min_tests": 17, "why": "report / envelope verification"},
-    "tests/test_schema_validation.py": {"min_tests": 27, "why": "report / envelope verification"},
+    "tests/test_schema_validation.py": {"min_tests": 28, "why": "report / envelope verification"},
     "tests/test_schema_name_validation.py": {
         "min_tests": 26,
         "why": "report / envelope verification",
@@ -71,7 +72,7 @@ SECURITY_GATE_MODULES: dict[str, dict[str, object]] = {
         "why": "report / envelope verification",
     },
     "tests/test_ai_run.py": {"min_tests": 44, "why": "report / envelope verification"},
-    "tests/test_evidence_policy.py": {"min_tests": 39, "why": "report / envelope verification"},
+    "tests/test_evidence_policy.py": {"min_tests": 41, "why": "report / envelope verification"},
     "tests/test_ai_run_verification_cases.py": {
         "min_tests": 44,
         "why": "report / envelope verification",
@@ -110,7 +111,7 @@ SECURITY_GATE_MODULES: dict[str, dict[str, object]] = {
         "why": "storage policy: trust add writes, locks and permissions",
     },
     "tests/test_trust_store_durability.py": {
-        "min_tests": 15,
+        "min_tests": 18,
         "why": "storage policy: durability outcomes, lock and recovery",
     },
     "tests/test_claim_labels_http.py": {

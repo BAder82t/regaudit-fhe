@@ -127,7 +127,8 @@ Subject ──[CKKS public key]──> Subject encrypts inputs locally
   the two cases apart.
 - `parameter_set_hash` binds the envelope to the parameter set the signer
   declared. A verifier that holds a `parameter_set_pin` for that key in its
-  `TrustStore` refuses a different parameter-set hash. The parameters are
+  `TrustStore` computes the hash from the signed `parameter_set` and refuses a
+  different one. The parameters are
   what the signer configured, not a measured or achieved security level.
 - `input_commitments[].sha256` are hashes of the inputs the issuer chose to
   commit to, taken over the payload the caller supplied by name. Someone
