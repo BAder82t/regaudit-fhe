@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from functools import cache
+from itertools import islice
 from pathlib import Path
 from typing import Any, cast
 
@@ -79,18 +80,26 @@ def list_schemas() -> tuple[str, ...]:
     return tuple(out)
 
 
+# A payload can break the schema once per element. Building an error for each took gigabytes for a 1 MiB payload.
+MAX_REPORTED_ERRORS = 10
+
+
 def validate(name: str, payload: Mapping[str, Any]) -> None:
     """Validate ``payload`` against the named schema. Raises
-    :class:`SchemaError` with the location of the first violation."""
+    :class:`SchemaError` with the locations of the first violations, at most
+    ``MAX_REPORTED_ERRORS`` of them."""
     schema = load_schema(name)
     validator = Draft202012Validator(schema)
-    errors = sorted(validator.iter_errors(dict(payload)), key=lambda e: e.path)
+    found = list(islice(validator.iter_errors(dict(payload)), MAX_REPORTED_ERRORS + 1))
+    errors = sorted(found[:MAX_REPORTED_ERRORS], key=lambda e: e.path)
     if not errors:
         return
     msgs = []
     for err in errors:
         loc = "/".join(str(p) for p in err.absolute_path) or "<root>"
         msgs.append(f"{loc}: {err.message}")
+    if len(found) > MAX_REPORTED_ERRORS:
+        msgs.append("[truncated: further violations are not listed]")
     raise SchemaError(f"payload does not conform to schema {name!r}: " + "; ".join(msgs))
 
 

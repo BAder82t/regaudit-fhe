@@ -254,3 +254,18 @@ def test_drift_output_passes_output_schema():
     q = np.array([2.0, 2.0, 3.0, 3.0])
     report = rf.audit_drift(p, q)
     rf.validate_output("drift", rf.reports.report_to_dict(report))
+
+
+def test_a_payload_that_breaks_the_schema_everywhere_gives_a_few_errors_not_one_per_element():
+    """Building an error object for every element took 2.7 GB for one 1 MiB request."""
+    from regaudit_fhe.schemas import MAX_REPORTED_ERRORS
+
+    bad = [""] * 20_000
+    with pytest.raises(rf.SchemaError) as caught:
+        rf.validate_input("fairness", {k: bad for k in ("y_true", "y_pred", "group_a", "group_b")})
+    text = str(caught.value)
+    assert text.count("is not") <= MAX_REPORTED_ERRORS
+    assert "further violations are not listed" in text
+    with pytest.raises(rf.SchemaError) as one:
+        rf.validate_input("drift", {"p": ["x"], "q": [1.0]})
+    assert "truncated" not in str(one.value)
