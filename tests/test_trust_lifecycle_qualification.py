@@ -953,9 +953,9 @@ def test_new_store_and_backup_data_files_are_fsynced_before_the_replace(tmp_path
         events.append("fsync-file" if stat.S_ISREG(mode) else "fsync-dir")
         return real_fsync(fd)
 
-    def spy_replace(src, dst):
+    def spy_replace(src, dst, **where):
         events.append("replace")
-        return real_replace(src, dst)
+        return real_replace(src, dst, **where)
 
     monkeypatch.setattr(os, "fsync", spy_fsync)
     monkeypatch.setattr(os, "replace", spy_replace)

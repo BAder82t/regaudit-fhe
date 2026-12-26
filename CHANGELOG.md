@@ -24,7 +24,8 @@ store with `trust add`. Any replay file written by a published version is refuse
   extra member in `parameter_set` hid a wrong hash. An enrolled signer could so sign other parameters than the pinned ones and
   stay `TRUSTED`. The hash is now computed from `parameter_set`, and a report is refused if that is not possible.
 - **`trust add`, `retire`, `revoke` and `scope` wait for each other when they reach one store by different names.** The lock was on
-  the folder of the path as given, so an edit through a symbolic link could undo a revocation made at the same time.
+  the folder of the path as given, so an edit through a symbolic link could undo a revocation made at the same time. An edit also writes only if the locked
+  folder still holds what it read, so a folder that is moved or replaced meanwhile makes it fail instead of losing entries.
 - **`evaluate_evidence` reads the report once.** A Python report object that reads differently each time could be verified as
   signed and then judged on other values. Reports passed as text or bytes were not affected.
 - **The HTTP server limits four more kinds of costly requests.** See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
@@ -41,7 +42,7 @@ store with `trust add`. Any replay file written by a published version is refuse
     of it that nothing reads give the informational code `UNSIGNED_MEMBERS_IGNORED`, and a refusal under a strict profile.
   - If a key has a `not_before` date, a report dated in the future is refused.
   - `verify_envelope` and `verify_envelope_or_raise` with `require_verified_timestamp` also refuse a report without a timestamp.
-  - `TrustStore.as_legacy_dict` leaves out keys that are retired, revoked or compromised.
+  - `TrustStore.as_legacy_dict` leaves out keys that are retired, revoked or compromised, or have a parameter-set pin.
 - **Smaller changes to stored files.** The owner of `/` is checked, and a volume that ignores file ownership is refused. A refusal
   says that the file must be replaced, see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#replacing-a-file-that-others-could-change).
   `evaluate --policy` checks who could change the policy file. `trust migrate` warns if others could have changed the source. An

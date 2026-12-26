@@ -21,6 +21,7 @@ from typing import Any
 
 import pytest
 
+from regaudit_fhe import _trust_lifecycle as lifecycle
 from regaudit_fhe import cli
 from regaudit_fhe import trust as trust_module
 
@@ -104,8 +105,8 @@ def _fail_dir_open_after_replace(monkeypatch: pytest.MonkeyPatch) -> None:
     real_open, real_replace = os.open, os.replace
     state = {"replaced": False}
 
-    def replace(src: Any, dst: Any) -> None:
-        real_replace(src, dst)
+    def replace(src: Any, dst: Any, **where: Any) -> None:
+        real_replace(src, dst, **where)
         state["replaced"] = True
 
     def opener(path: Any, flags: int, *a: Any, **k: Any) -> int:
@@ -305,6 +306,86 @@ def test_a_revoke_through_a_link_waits_for_an_add_by_the_real_name(tmp_path, key
     assert waited and link.is_symlink()
 
 
+def _status(store: Path) -> dict[str, str]:
+    return {k: v["status"] for k, v in json.loads(store.read_text())["entries"].items()}
+
+
+@posix
+def test_an_add_does_not_write_when_the_folder_was_missing_at_the_lock(
+    tmp_path, keys, monkeypatch, capsys
+):
+    """Nothing was locked then. The folder is back a moment later, with a store that others edit."""
+    box, away = tmp_path / "box", tmp_path / "away"
+    box.mkdir(mode=0o700)
+    store = box / "store.json"
+    assert _add(store, keys[0]) == 0
+    before = store.read_bytes()
+    real = os.open
+    box.rename(away)
+
+    def back_again(path: Any, *args: Any, **kwargs: Any) -> int:
+        try:
+            return real(path, *args, **kwargs)
+        except FileNotFoundError:
+            if away.exists():
+                away.rename(box)
+            raise
+
+    monkeypatch.setattr(os, "open", back_again)
+    assert _add(store, keys[1]) != 0
+    monkeypatch.undo()
+    assert store.read_bytes() == before and _tmps(box) == []
+    assert "missing when this edit began" in capsys.readouterr().err
+
+
+@posix
+@pytest.mark.parametrize("edit", ["add", "retire"])
+@pytest.mark.parametrize("swap", ["another folder", "away and back"])
+def test_a_folder_that_is_swapped_during_an_edit_loses_no_revocation(
+    tmp_path, keys, monkeypatch, capsys, edit, swap
+):
+    box, away, other = tmp_path / "box", tmp_path / "away", tmp_path / "other"
+    box.mkdir(mode=0o700)
+    store = box / "store.json"
+    assert _add(store, keys[0]) == 0 and _add(store, keys[1]) == 0
+    other.mkdir(mode=0o700)
+    changed = json.loads(store.read_text())
+    changed["entries"][keys[0]["id"]]["status"] = "compromised"
+    (other / "store.json").write_text(json.dumps(changed))
+    (other / "store.json").chmod(0o600)
+    name = "_load_store_payload" if edit == "add" else "_read"
+    module: Any = cli if edit == "add" else lifecycle
+    real = getattr(module, name)
+
+    def swapped(path: str) -> Any:
+        box.rename(away)
+        if swap == "another folder":
+            out = None
+            away.rename(box)
+            out = real(path)
+            box.rename(away)
+            other.rename(box)
+            return out
+        try:
+            return real(path)
+        finally:
+            away.rename(box)
+
+    before = {p: p.read_bytes() for p in (store, other / "store.json")}
+    monkeypatch.setattr(module, name, swapped)
+    if edit == "add":
+        code = _add(store, keys[2])
+    else:
+        code = cli.main(["trust", "retire", "--store", str(store), "--key-id", keys[1]["id"]])
+    monkeypatch.undo()
+    assert code != 0, capsys.readouterr()
+    now_here = other / "store.json" if swap == "another folder" else store
+    assert store.read_bytes() == before[now_here]
+    if swap == "another folder":
+        assert (away / "store.json").read_bytes() == before[store]
+        assert _status(store)[keys[0]["id"]] == "compromised"
+
+
 @posix
 @pytest.mark.parametrize("edit", ["add", "retire"])
 def test_a_link_that_leads_elsewhere_after_the_wait_is_followed_again(
@@ -326,8 +407,9 @@ def test_a_link_that_leads_elsewhere_after_the_wait_is_followed_again(
     revoker: list[subprocess.Popen[bytes]] = []
     real_replace = os.replace
 
-    def replace(a: Any, b: Any) -> None:
-        if not revoker and str(b).startswith(str(second)):
+    def replace(a: Any, b: Any, **where: Any) -> None:
+        into = os.fstat(where["dst_dir_fd"]) if where else os.stat(Path(b).parent)
+        if not revoker and os.path.samestat(into, second.stat()):
             revoker.append(
                 subprocess.Popen(  # noqa: S603 - fixed argv
                     [sys.executable, "-W", "ignore", "-m", "regaudit_fhe.cli", *revoke],
@@ -337,7 +419,7 @@ def test_a_link_that_leads_elsewhere_after_the_wait_is_followed_again(
             )
             with contextlib.suppress(subprocess.TimeoutExpired):
                 revoker[0].wait(3)
-        real_replace(a, b)
+        real_replace(a, b, **where)
 
     if edit == "add":
         run = lambda: _add(through_link, keys[2])  # noqa: E731
@@ -379,12 +461,12 @@ def pause():
     open(marker, "w").write("ready"); sys.stdout.flush()
     time.sleep(60)
 if point == "before_replace":
-    def replace(a, b):
+    def replace(a, b, **where):
         pause()
     os.replace = replace
 elif point == "after_replace":
-    def replace(a, b):
-        real_replace(a, b); pause()
+    def replace(a, b, **where):
+        real_replace(a, b, **where); pause()
     os.replace = replace
 sys.exit(cli.main(sys.argv[3:]))
 """
