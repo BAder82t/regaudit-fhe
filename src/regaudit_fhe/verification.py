@@ -33,7 +33,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol
 
 from ._keys import spki_fingerprint
-from ._provenance import CONTRADICTION, UNVERIFIABLE
+from ._provenance import CONTRADICTION, UNVERIFIABLE, pin_matches
 from ._provenance import check_provenance as _check_provenance
 from ._time import parse_rfc3339
 from .canonical import CanonicalError, decode_canonical_b64
@@ -735,10 +735,7 @@ def verify(env: AuditEnvelope | AuditEnvelopeV2, policy: VerificationPolicy) -> 
             # not raise TypeError out of the engine.
             block("PRIMITIVE_NOT_ALLOWED")
             identity_ok = False
-        if (
-            entry.parameter_set_pin is not None
-            and entry.parameter_set_pin != env.parameter_set_hash
-        ):
+        if entry.parameter_set_pin is not None and not pin_matches(env, entry.parameter_set_pin):
             block("PIN_MISMATCH")
             identity_ok = False
     issuer_trusted = entry is not None and identity_ok and sig_ok

@@ -32,6 +32,19 @@ CONTRADICTION = "CONTRADICTION"
 _PARAMETER_SET_KEYS = frozenset(ParameterSet().to_dict())
 
 
+def pin_matches(env: Any, pin: str) -> bool:
+    """Whether the signed parameters are the pinned ones.
+
+    The declared ``parameter_set_hash`` alone proves nothing: the signer chose it. So the hash is computed from the
+    ``parameter_set`` that was signed, and both must equal ``pin``.
+    """
+    try:
+        actual = sha256_hex(canonical_json(env.parameter_set))
+    except (CanonicalError, TypeError, ValueError, RecursionError):
+        return False
+    return bool(actual == pin and env.parameter_set_hash == pin)
+
+
 def check_provenance(env: Any) -> tuple[str, str]:
     """Return ``(status, detail)`` for ``env``'s backend and parameter-set evidence.
 
