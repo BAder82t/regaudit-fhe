@@ -1784,15 +1784,25 @@ def build_app(
 # ---------------------------------------------------------------------------
 
 
+# The most bytes a connection may send without completing a header block or delivering a piece of a body. uvicorn's
+# h11 parser has the same limit built in; its httptools parser has none and buffered one header without end.
+MAX_HEADER_BYTES = 64 * 1024
+
+_HEADERS_TOO_LARGE = b"HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+
+
 def header_deadline_protocol(timeout_s: float) -> Any:
-    """An uvicorn HTTP protocol class that closes a connection which has not finished sending request headers.
+    """An uvicorn HTTP protocol class that bounds the time and the size of request headers.
+
+    Request line and headers beyond ``MAX_HEADER_BYTES`` (chunk extensions and trailers of a body included) are
+    answered 431 where possible and the connection is closed. The rest is about the time.
 
     uvicorn has no header-read deadline: ``--timeout-keep-alive`` starts only after a response, so a client
     that connects and sends nothing, or stops in the middle of a header block, holds its connection (and its
     file descriptor) forever. The deadline starts when the connection is made, and again with the first byte
     of every later request on a kept-alive connection, and is cleared once the request line and headers are
     complete. It is **not** a body-read timeout (``REGAUDIT_FHE_REQUEST_TIMEOUT_S`` covers the whole
-    request). Returns ``None`` if uvicorn's protocol classes cannot be imported.
+    request). ``timeout_s`` 0 turns the deadline off, not the size limit. Returns ``None`` if uvicorn's protocol classes cannot be imported.
     """
     try:
         from uvicorn.protocols.http.auto import AutoHTTPProtocol
@@ -1800,11 +1810,17 @@ def header_deadline_protocol(timeout_s: float) -> Any:
         return None
 
     base: Any = AutoHTTPProtocol
+    counts_headers = hasattr(base, "on_headers_complete")  # the httptools parser
 
     class HeaderDeadlineProtocol(base):
         _header_timer: asyncio.TimerHandle | None = None
+        _unfinished = (
+            0  # bytes since the parser last completed a header block or delivered body bytes
+        )
 
         def _arm_header_timer(self) -> None:
+            if timeout_s <= 0:
+                return
             self._header_timer = asyncio.get_running_loop().call_later(
                 timeout_s, self._header_expired
             )
@@ -1825,8 +1841,16 @@ def header_deadline_protocol(timeout_s: float) -> Any:
             self._arm_header_timer()
 
         def data_received(self, data: bytes) -> None:
+            self._unfinished += len(data)
             super().data_received(data)
             cycle = getattr(self, "cycle", None)
+            if counts_headers and self._unfinished > MAX_HEADER_BYTES:
+                transport = self.transport
+                if not transport.is_closing():
+                    if cycle is None or cycle.response_complete:
+                        transport.write(_HEADERS_TOO_LARGE)
+                    transport.close()
+                return
             if cycle is not None and not getattr(cycle, "response_complete", False):
                 self._disarm_header_timer()  # headers are complete, a request is in progress
             elif self._header_timer is None:
@@ -1835,6 +1859,16 @@ def header_deadline_protocol(timeout_s: float) -> Any:
         def connection_lost(self, exc: Exception | None) -> None:
             self._disarm_header_timer()
             super().connection_lost(exc)
+
+        if counts_headers:
+
+            def on_headers_complete(self) -> None:
+                self._unfinished = 0
+                super().on_headers_complete()
+
+            def on_body(self, body: bytes) -> None:
+                self._unfinished = 0
+                super().on_body(body)
 
     return HeaderDeadlineProtocol
 
@@ -1859,10 +1893,9 @@ def uvicorn_options_from_env() -> dict[str, Any]:
     if graceful:
         options["timeout_graceful_shutdown"] = graceful
     header_s = _env_seconds("REGAUDIT_FHE_HEADER_TIMEOUT_S", 10.0)
-    if header_s > 0:
-        protocol = header_deadline_protocol(header_s)
-        if protocol is not None:
-            options["http"] = protocol
+    protocol = header_deadline_protocol(header_s)
+    if protocol is not None:
+        options["http"] = protocol
     return options
 
 
