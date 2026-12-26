@@ -2131,6 +2131,7 @@
   "tests/test_evidence_policy.py": {
    "functions": {
     "test_a_policy_cannot_enrol_an_issuer": "71a52f89b5a5afdb731c2ad1730e02fe593b506b7b890d8e649a66d8cad0dd6e",
+    "test_a_report_object_that_reads_differently_each_time_is_judged_on_what_was_verified": "c62ce948a167525a3095fe7bb71acd48d340bc6f3e0f1f356ffdef718f076113",
     "test_a_report_of_another_primitive_is_refused": "ad8eac60f72fc62421162949e1c86f00ab88efdd52e33110c56b70b488ae4602",
     "test_accept_when_trusted_and_every_rule_holds": "97dd2f3ba2715ac4e26b436c92a0d822908135879bf642c0e703e0d3c2ebf2a5",
     "test_bad_policies_are_refused_never_defaulted": "78edf838eb397f3b4e0781e48cb8c8bd4ef5e17c3af43d66408edd1310d4c59c",
@@ -2154,6 +2155,8 @@
    },
    "ids": [
     "test_a_policy_cannot_enrol_an_issuer",
+    "test_a_report_object_that_reads_differently_each_time_is_judged_on_what_was_verified[False]",
+    "test_a_report_object_that_reads_differently_each_time_is_judged_on_what_was_verified[True]",
     "test_a_report_of_another_primitive_is_refused",
     "test_accept_when_trusted_and_every_rule_holds",
     "test_bad_policies_are_refused_never_defaulted[doc0]",
@@ -3952,6 +3955,28 @@
     "test_unencodable_identifiers_fail_closed_as_replay_state_errors[memory]",
     "test_unencodable_identifiers_fail_closed_as_replay_state_errors[sqlite]",
     "test_unusable_sqlite_store_raises_replay_state_error"
+   ],
+   "tier": "security"
+  },
+  "tests/test_replay_many_processes.py": {
+   "functions": {
+    "test_a_forked_child_can_use_the_file_while_the_parent_has_it_open": "d765c7430837e3e4ef572731890fca348fe57bb353fb84f9b114bb3ce4dc37a6",
+    "test_every_report_is_accepted_once_and_stays_recorded": "bcb8f23a23b1254bb4687aaf612a13564f015077c63d35d0a0c281dfed8f0279",
+    "test_migration_waits_for_the_connections_of_this_process": "6f5d2b2fab018b022de7287e3b11892bcbec59a38c57131aba489808959c3eb9",
+    "test_no_other_use_of_the_file_takes_the_lock_from_a_record_in_progress": "a9d85d65083d84612c92bfe2204358f9cfd496008d72c29cab364ea39a1f7da9",
+    "test_nothing_opens_the_file_outside_sqlite_once_it_exists": "43f256262f16ee86c713a2fd9ae22db7b761f9434e100162a112ffb08c69a430"
+   },
+   "ids": [
+    "test_a_forked_child_can_use_the_file_while_the_parent_has_it_open",
+    "test_every_report_is_accepted_once_and_stays_recorded[0]",
+    "test_every_report_is_accepted_once_and_stays_recorded[60000]",
+    "test_migration_waits_for_the_connections_of_this_process",
+    "test_no_other_use_of_the_file_takes_the_lock_from_a_record_in_progress[_durable]",
+    "test_no_other_use_of_the_file_takes_the_lock_from_a_record_in_progress[_migrate]",
+    "test_no_other_use_of_the_file_takes_the_lock_from_a_record_in_progress[_second_cache]",
+    "test_no_other_use_of_the_file_takes_the_lock_from_a_record_in_progress[_seen]",
+    "test_no_other_use_of_the_file_takes_the_lock_from_a_record_in_progress[_status]",
+    "test_nothing_opens_the_file_outside_sqlite_once_it_exists"
    ],
    "tier": "security"
   },
@@ -6387,6 +6412,7 @@
   },
   "tests/test_trust_store_durability.py": {
    "functions": {
+    "test_a_revoke_through_a_link_waits_for_an_add_by_the_real_name": "3c953b3ed84862dc9af33aa3fe454e410220934fb8fda7f475fa53e8d032436e",
     "test_directory_without_read_permission_is_refused_not_locked_around": "03616a52c1ee7b7c984b98a3f7237a4c67fd4b933b85d92afd23570d1ef7f54b",
     "test_no_flock_platform_refuses_instead_of_running_unlocked": "f3915a38c5520d4ffff777462e0be4d415d5684392a5f972c055f3ffb8416b77",
     "test_only_lock_errors_are_labelled_cannot_lock": "0179d04508846374b88a31317dbfbf311a0212c24a905de65b77da0a5ca91d24",
@@ -6400,6 +6426,7 @@
     "test_unconfirmed_write_is_not_reported_by_lifecycle_as_nothing_written": "679d9c5c5165c7c9a6dd17c952bbfa4bb52e8d9238a04b8e1430fd78c8525e05"
    },
    "ids": [
+    "test_a_revoke_through_a_link_waits_for_an_add_by_the_real_name",
     "test_directory_without_read_permission_is_refused_not_locked_around",
     "test_no_flock_platform_refuses_instead_of_running_unlocked",
     "test_only_lock_errors_are_labelled_cannot_lock",
@@ -6928,6 +6955,7 @@
     "tests/test_release_workflow_shell.py",
     "tests/test_replay_expiry_edge.py",
     "tests/test_replay_local.py",
+    "tests/test_replay_many_processes.py",
     "tests/test_replay_migration.py",
     "tests/test_replay_policy_floor.py",
     "tests/test_replay_shared_and_omitted.py",
@@ -7025,6 +7053,7 @@
     "tests/test_published_0_1_0_vectors.py",
     "tests/test_replay_expiry_edge.py",
     "tests/test_replay_local.py",
+    "tests/test_replay_many_processes.py",
     "tests/test_replay_migration.py",
     "tests/test_replay_policy_floor.py",
     "tests/test_replay_shared_and_omitted.py",
@@ -7101,6 +7130,7 @@
     "tests/test_published_0_1_0_vectors.py",
     "tests/test_replay_expiry_edge.py",
     "tests/test_replay_local.py",
+    "tests/test_replay_many_processes.py",
     "tests/test_replay_policy_floor.py",
     "tests/test_replay_shared_and_omitted.py",
     "tests/test_report_v2.py",
@@ -7165,6 +7195,7 @@
     "tests/test_published_0_1_0_vectors.py",
     "tests/test_replay_expiry_edge.py",
     "tests/test_replay_local.py",
+    "tests/test_replay_many_processes.py",
     "tests/test_replay_policy_floor.py",
     "tests/test_replay_shared_and_omitted.py",
     "tests/test_report_v2.py",
@@ -7243,6 +7274,7 @@
     "tests/test_published_0_1_0_vectors.py",
     "tests/test_replay_expiry_edge.py",
     "tests/test_replay_local.py",
+    "tests/test_replay_many_processes.py",
     "tests/test_replay_migration.py",
     "tests/test_replay_policy_floor.py",
     "tests/test_replay_shared_and_omitted.py",
@@ -7328,6 +7360,7 @@
     "tests/test_published_0_1_0_vectors.py",
     "tests/test_replay_expiry_edge.py",
     "tests/test_replay_local.py",
+    "tests/test_replay_many_processes.py",
     "tests/test_replay_migration.py",
     "tests/test_replay_policy_floor.py",
     "tests/test_replay_shared_and_omitted.py",

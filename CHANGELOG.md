@@ -4,12 +4,17 @@
 
 ### Security fixes
 
-Version 0.2.2 has these too.
-
-- **A parameter-set pin is compared with the signed parameters.** It was compared with the hash that the signer states, and an
+- **Two verifier processes can share one replay file again without losing records.** Under a strict profile every use of the
+  replay file opened and closed it for the storage check. On Linux and macOS this drops the file locks of the whole process, so
+  with several processes and threads the same report could be accepted twice and accepted records could be lost. No published
+  version has this problem. The check no longer opens the file. `migrate_replay_file` refuses while another part of the same
+  process has a replay file open. If your own code reads the replay file, do it from another process.
+- **`trust add`, `retire`, `revoke` and `scope` wait for each other when they reach one store by different names.** The lock was on
+  the folder of the path as given, so an edit through a symbolic link could undo a revocation made at the same time.
+- **A parameter-set pin is compared with the signed parameters** (also in 0.2.2). It was compared with the hash that the signer states, and an
   extra member in `parameter_set` hid a wrong hash. An enrolled signer could so sign other parameters than the pinned ones and
   stay `TRUSTED`. The hash is now computed from `parameter_set`, and a report is refused if that is not possible.
-- **The HTTP server limits four more kinds of costly requests.** See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+- **The HTTP server limits four more kinds of costly requests** (also in 0.2.2). See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
   - Request line and headers are limited to 64 KiB, also with `REGAUDIT_FHE_HEADER_TIMEOUT_S=0`. This needs no key to exploit, so
     update a server that is reachable without a proxy.
   - An invalid audit input gets at most ten schema errors, not one per element.
