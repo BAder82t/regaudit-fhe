@@ -6,6 +6,9 @@ property under test.
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import os
 import threading
 import warnings
 from datetime import datetime, timedelta, timezone
@@ -18,6 +21,7 @@ import regaudit_fhe as rf
 from regaudit_fhe.replay import InMemoryReplayCache, ReplayStateError, SqliteReplayCache
 from regaudit_fhe.report_v2 import AuditEnvelopeV2, envelope_v2, public_key_fingerprint
 from regaudit_fhe.trust import TrustStore
+from regaudit_fhe.trusted import verify_trusted
 from regaudit_fhe.verification import (
     PolicyError,
     TimestampEvidence,
@@ -248,6 +252,92 @@ def test_registered_scope_is_enforced(over, reason):
     r = verify(_v2(s), _policy(_store(s, **{**ok, **over})))
     assert r.trust_status == "INVALID" and reason in _reasons(r)
     assert r.issuer_trusted is False
+
+
+def _resigned(signer, env):
+    body = env.signing_input()
+    env.receipt = {
+        **env.receipt,
+        "sha256": hashlib.sha256(body).hexdigest(),
+        "signature_b64": base64.b64encode(signer.sign(body)).decode(),
+    }
+    return env
+
+
+@pytest.mark.parametrize("profile", ["development", "confidential", "high-assurance"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"note": "x"},
+        {"poly_modulus_degree": 1024},
+        {"poly_modulus_degree": 1024, "note": "x"},
+    ],
+)
+def test_a_pin_compares_the_signed_parameters_not_the_hash_the_signer_states(
+    tmp_path, profile, change
+):
+    """An extra member made the stated hash "unverifiable", and the pin compared only the stated hash."""
+    s = _signer()
+    store = _store(s, parameter_set_pin=_v2(s).parameter_set_hash)
+
+    def check(env):
+        # Each check gets a new replay file, so a refusal can only come from the report itself.
+        private = tmp_path / os.urandom(4).hex()
+        private.mkdir(mode=0o700)
+        return verify_trusted(
+            env,
+            store,
+            policy=VerificationPolicy(
+                profile=profile,
+                trust_store=store,
+                verifier_id="v",
+                max_age=timedelta(days=30),
+                replay_cache=SqliteReplayCache(private / "r.db"),
+                replay_mode="record",
+                now=_clock,
+            ),
+        )
+
+    good = _v2(s, audience=["v"])
+    assert check(good).trusted  # control
+    env = _v2(s, audience=["v"])
+    env.parameter_set = {**env.parameter_set, **change}
+    r = check(_resigned(s, env))
+    assert not r.trusted and "PIN_MISMATCH" in r.reasons
+    # Stating the true hash of the other parameters does not help either.
+    env.parameter_set_hash = rf.reports.sha256_hex(rf.reports.canonical_json(env.parameter_set))
+    r = check(_resigned(s, env))
+    assert not r.trusted and "PIN_MISMATCH" in r.reasons
+
+
+def test_a_pin_refuses_parameters_whose_hash_cannot_be_computed():
+    from regaudit_fhe._provenance import pin_matches
+
+    env = _v2(_signer())
+    pin = env.parameter_set_hash
+    assert pin_matches(env, pin)
+    for broken in ({**env.parameter_set, "note": float("nan")}, {"note": object()}, None):
+        env.parameter_set = broken
+        assert not pin_matches(env, pin)
+
+
+def test_a_pin_holds_in_the_older_v1_functions():
+    s = _signer()
+    good = rf.envelope("fairness", _report(), signer=s)
+    store = _store(s, parameter_set_pin=good.parameter_set_hash)
+    assert rf.verify_envelope(good, trust_store=store).trust_status == "TRUSTED"  # control
+    bad = rf.envelope("fairness", _report(), signer=s)
+    bad.parameter_set = {**bad.parameter_set, "poly_modulus_degree": 1024, "note": "x"}
+    body = rf.reports.canonical_json(bad.signed_body())
+    bad.receipt = {
+        **bad.receipt,
+        "sha256": hashlib.sha256(body).hexdigest(),
+        "signature_b64": base64.b64encode(s.sign(body)).decode(),
+    }
+    assert rf.verify_envelope(bad, trust_store=store).trust_status != "TRUSTED"
+    assert "PIN_MISMATCH" in _reasons(verify(bad, _policy(store)))
+    with pytest.raises(rf.trust.WrongParameterSet):
+        rf.verify_envelope_or_raise(bad, trust_store=store)
 
 
 def test_audit_run_ids_default_to_distinct_uuids():

@@ -769,6 +769,12 @@ def _v1_entry_scope_ok(entry: Any, env: AuditEnvelope) -> bool:
     return True
 
 
+def _pin_matches(env: AuditEnvelope, pin: str) -> bool:
+    from ._provenance import pin_matches  # it imports this module
+
+    return pin_matches(env, pin)
+
+
 def verify_envelope(
     env: AuditEnvelope,
     *,
@@ -822,7 +828,7 @@ def verify_envelope(
         registered_pem = store.expected_pem(key_id)
         revoked = store.is_revoked(key_id)
         pinned = store.expected_parameter_set_hash(key_id)
-        pin_ok = pinned is None or pinned == env.parameter_set_hash
+        pin_ok = pinned is None or _pin_matches(env, pinned)
     elif keys is not None:
         registered_pem = keys.get(key_id)
 
@@ -926,10 +932,10 @@ def verify_envelope_or_raise(
     if trust_store.is_revoked(key_id):
         raise RevokedIssuer(f"key_id {key_id!r} is in the trust store's revocation set")
     pinned_hash = trust_store.expected_parameter_set_hash(key_id)
-    if pinned_hash is not None and pinned_hash != env.parameter_set_hash:
+    if pinned_hash is not None and not _pin_matches(env, pinned_hash):
         raise WrongParameterSet(
             f"key_id {key_id!r}: envelope parameter_set_hash="
-            f"{env.parameter_set_hash!r} does not match pinned value "
+            f"{env.parameter_set_hash!r}, or the hash of the parameter_set itself, does not match pinned value "
             f"{pinned_hash!r}"
         )
 
