@@ -248,14 +248,15 @@ def _mutate(
     notice: str = LOCAL_NOTICE,
 ) -> dict[str, Any]:
     # The same advisory lock as ``trust add``, so a retire/revoke and an add do not lose each other's change.
-    with store_lock(path):
+    with store_lock(path) as locked:
         return _mutate_locked(
-            path, key_id, now, change, fields=fields, touch_as_of=touch_as_of, notice=notice
+            path, locked, key_id, now, change, fields=fields, touch_as_of=touch_as_of, notice=notice
         )
 
 
 def _mutate_locked(
     path: str,
+    locked: str,
     key_id: str,
     now: datetime,
     change: Callable[[dict[str, Any], datetime], None],
@@ -266,7 +267,10 @@ def _mutate_locked(
 ) -> dict[str, Any]:
     if now.tzinfo is None:
         raise LifecycleRefused("the clock must be timezone-aware")
-    real, mode, raw, payload = _read(path)
+    try:
+        real, mode, raw, payload = _read(locked)
+    except TrustStoreError as exc:
+        raise TrustStoreError(str(exc).replace(repr(locked), repr(path))) from exc
     problem = store_directory_problem(path) or store_rewrite_problem(real)
     if problem is not None:
         raise LifecycleRefused(

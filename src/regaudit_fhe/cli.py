@@ -519,12 +519,12 @@ def _cmd_trust_add(args: argparse.Namespace) -> int:
     # Only taking the lock is reported as "cannot lock"; anything later is reported by the step that failed.
     with contextlib.ExitStack() as stack:
         try:
-            stack.enter_context(store_lock(args.store))
+            locked = stack.enter_context(store_lock(args.store))
         except StoreLockError as exc:
             sys.stderr.write(f"cannot lock {args.store!r}: {exc}\n")
             return 3
         try:
-            return _trust_add_locked(args, pem, actual)
+            return _trust_add_locked(args, pem, actual, locked)
         except OSError as exc:
             sys.stderr.write(
                 f"trust add failed with an I/O error: {exc}. Run 'regaudit-fhe trust status --store {args.store}' "
@@ -546,19 +546,25 @@ def _not_durable_message(store: str, key_id: str | None, exc: OSError) -> str:
     )
 
 
-def _trust_add_locked(args: argparse.Namespace, pem: str, actual: str) -> int:
-    problem = store_file_problem(args.store) or store_location_problem(args.store)
+def _trust_add_locked(args: argparse.Namespace, pem: str, actual: str, locked: str) -> int:
+    """``locked`` is the real file. Everything is read and written there; the name as given is only checked."""
+    problem = (
+        store_file_problem(args.store)
+        or store_location_problem(args.store)
+        or store_file_problem(locked)
+        or store_location_problem(locked)
+    )
     if problem is not None:
         sys.stderr.write(
             f"refused, nothing written: another account could have changed {args.store!r}: {problem}. "
             "Fix that and check what the store holds first, because adding a key would make it look reviewed.\n"
         )
         return 3
-    problem = store_storage_problem(args.store)
+    problem = store_storage_problem(locked)
     if problem is not None:  # a platform that cannot establish this
         sys.stderr.write(f"warning: strict profiles refuse this store: {problem}\n")
     try:
-        payload = _load_store_payload(args.store)
+        payload = _load_store_payload(locked)
     except (TrustStoreError, CanonicalError, OSError, RecursionError) as exc:
         sys.stderr.write(f"--store: {exc}\n")
         return 3
@@ -579,7 +585,7 @@ def _trust_add_locked(args: argparse.Namespace, pem: str, actual: str) -> int:
         # Same key_id, issuer and key, still plain active: a repeat (for example after an unconfirmed write). Nothing
         # is replaced; the store is synced again and success is reported only if that now works.
         try:
-            sync_store(args.store)
+            sync_store(locked)
         except DurabilityNotConfirmed as exc:
             sys.stderr.write(_not_durable_message(args.store, args.key_id, exc))
             return 3
@@ -598,7 +604,7 @@ def _trust_add_locked(args: argparse.Namespace, pem: str, actual: str) -> int:
         sys.stderr.write(f"refused, nothing written: {exc}\n")
         return 2
     try:
-        write_store_atomic(args.store, (json.dumps(payload, indent=2) + "\n").encode("utf-8"))
+        write_store_atomic(locked, (json.dumps(payload, indent=2) + "\n").encode("utf-8"))
     except DurabilityNotConfirmed as exc:
         sys.stderr.write(_not_durable_message(args.store, args.key_id, exc))
         return 3
