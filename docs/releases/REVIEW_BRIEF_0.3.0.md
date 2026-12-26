@@ -79,7 +79,8 @@ python -m pytest tests/test_ai_run.py \
 ```
 
 On macOS this gave 1,202 passed, 2 skipped. Allow about eight minutes. pytest may warn that it could not remove old
-temporary directories; that does not affect the result. On Linux the macOS ACL tests skip.
+temporary directories; that does not affect the result. On Linux (Python 3.13, non-root) it gave 1,169 passed, 35 skipped,
+0 failed. The macOS ACL tests skip there.
 
 Full suite, which also needs the TenSEAL extra (it has wheels for some platforms and
 interpreters only):
@@ -103,7 +104,13 @@ The maintainer's run of this commit on 2026-12-26 (macOS arm64, CPython 3.12.11,
 `bandit`, the full suite (3,479 required tests: 3,474 passed, 5 declared skips; 1,255 optional passed; 89.05%
 coverage), the sdist tests and `pip-audit`, and built the wheel
 `1d9e19b39f912b05d52bddf026b87af3ba4c6d4aaef3b1c75bbde44f8e05d785`. A release rehearsal on Linux (Python 3.10 to 3.13)
-passed and built a wheel with the same hash. Not run on this commit: the full suite on Linux, OpenFHE, Windows. Please
+passed and built a wheel with the same hash.
+
+That wheel hash was reproduced with standard zlib 1.3.1 and setuptools 84.2.1. With zlib-ng, which some Linux distributions
+use, the hash is `a3eab67bea1e11c43cd59801f6263c9129e3cdc13b36c397c93d37f07d990812`, but the files inside are identical.
+If your hash differs, compare the unpacked files.
+
+Not run on this commit: the full suite on Linux, OpenFHE, Windows. Please
 treat these as the maintainer's statements until you reproduce them.
 
 ## 3. Where to look
