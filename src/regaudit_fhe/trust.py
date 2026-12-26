@@ -27,6 +27,7 @@ from typing import Any
 
 from ._keys import spki_fingerprint
 from ._storage_policy import (
+    REPLACE_IT,
     acl_problem,
     file_problem,
     platform_problem,
@@ -230,7 +231,7 @@ def _rewrite_problem(info: os.stat_result, fd: int) -> str | None:
     if info.st_uid not in (os.geteuid(), 0):
         return "it belongs to another account"
     if info.st_nlink != 1:
-        return "it has more than one name"
+        return f"it has more than one name{REPLACE_IT}"
     return acl_problem("the file", fd=fd)
 
 
@@ -749,5 +750,13 @@ class TrustStore:
 
     def as_legacy_dict(self) -> dict[str, str]:
         """Render as the ``trusted_keys`` mapping accepted by
-        :func:`regaudit_fhe.verify_envelope` and :func:`verify_receipt`."""
-        return dict(self.keys)
+        :func:`regaudit_fhe.verify_envelope` and :func:`verify_receipt`.
+
+        That mapping cannot say that a key is revoked, compromised or retired, so such keys are left out and their reports are
+        refused."""
+        return {
+            key_id: pem
+            for key_id, pem in self.keys.items()
+            if key_id not in self.revoked
+            and getattr(self.entry(key_id), "status", "active") == "active"
+        }

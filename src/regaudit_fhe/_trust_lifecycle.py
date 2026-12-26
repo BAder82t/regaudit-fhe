@@ -505,14 +505,15 @@ def migrate_store(
 
 
 def _write_new(path: str, data: bytes, mode: int) -> None:
-    """A new file, durably, or nothing."""
+    """A new file, durably, or nothing. Nobody else gets the right to write it, whatever ``mode`` says."""
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         with os.fdopen(fd, "wb") as handle:
+            # Never by name: the name could lead elsewhere by now.
+            os.fchmod(handle.fileno(), mode & ~0o022)
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        os.chmod(path, mode)
         directory = os.open(os.path.dirname(os.path.realpath(path)), os.O_RDONLY)
         try:
             os.fsync(directory)
@@ -529,6 +530,7 @@ def migrate(
 ) -> dict[str, Any]:
     """Write a new ``entries`` store. The source is left untouched; an existing target is refused."""
     real, mode = _resolve(source)
+    exposed = store_storage_problem(real)
     try:
         payload = loads_strict(Path(real).read_bytes(), max_bytes=MAX_TRUST_STORE_BYTES)
     except (OSError, CanonicalError, RecursionError) as exc:
@@ -551,6 +553,7 @@ def migrate(
         "keys": rows,
         "issuer_binding": OPERATOR_DECLARED,
         "authenticated_binding": False,
+        "source_storage_problem": exposed,
         "notice": "The source is unchanged. Under the new store a report whose signed issuer differs from the "
         "stated issuer is refused (ISSUER_MISMATCH): check the stated issuers against your reports first. "
         "Each --issuer is your statement as a local operator, not proof that the key belongs to that issuer: no "

@@ -35,6 +35,18 @@ _ACL_FLAGS = frozenset(
 _MAX_LINKS = 40
 
 
+# struct statfs of <sys/mount.h>: where f_flags is, and more room than the whole structure needs.
+_STATFS_FLAGS_AT = 64
+_STATFS_ROOM = 4096
+_MNT_IGNORE_OWNERSHIP = 0x00200000
+
+# Changing the mode does not close a file that another account already opened for writing.
+REPLACE_IT = (
+    ". Changing that is not enough: whoever opened the file before can still write to it. Check its content and put a new "
+    "copy in its place, see 'Replacing a file that others could change' in docs/DEPLOYMENT.md"
+)
+
+
 def platform_problem() -> str | None:
     if (
         not sys.platform.startswith(("linux", "darwin"))
@@ -113,14 +125,46 @@ def acl_problem(what: str, *, fd: int | None = None, path: str | None = None) ->
     return _macos_acl_problem(what, fd, path)
 
 
+def _ignores_ownership(path: str) -> bool | None:
+    """Whether ``path`` is on a macOS volume that ignores owners, where every account counts as the owner of every file.
+
+    ``None`` if that cannot be found out. Always ``False`` on Linux.
+    """
+    platform: str = sys.platform
+    if platform != "darwin":
+        return False
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        # On Intel the plain name is an older call with another layout.
+        call = libc["statfs$INODE64"] if os.uname().machine == "x86_64" else libc["statfs"]
+    except (OSError, AttributeError):
+        return None
+    call.restype = ctypes.c_int
+    call.argtypes = [ctypes.c_char_p, ctypes.c_void_p]
+    buffer = ctypes.create_string_buffer(_STATFS_ROOM)
+    if call(os.fsencode(path), buffer) != 0:
+        return None
+    return bool(ctypes.c_uint32.from_buffer(buffer, _STATFS_FLAGS_AT).value & _MNT_IGNORE_OWNERSHIP)
+
+
 def _directory_entry_problem(
     path: str, info: os.stat_result, *, sticky_allowed: bool
 ) -> str | None:
     if not stat.S_ISDIR(info.st_mode):
         return f"{path!r} is not a directory"
+    if info.st_uid not in (os.geteuid(), 0):
+        return f"{path!r} belongs to another account"
     if stat.S_IMODE(info.st_mode) & 0o022 and not (sticky_allowed and info.st_mode & stat.S_ISVTX):
         return f"{path!r} is writable by group or others"
-    return acl_problem(repr(path), path=path)
+    problem = acl_problem(repr(path), path=path)
+    if problem is not None:
+        return problem
+    ignored = _ignores_ownership(path)
+    if ignored is None:
+        return f"cannot find out whether the volume of {path!r} honours file ownership"
+    if ignored:
+        return f"{path!r} is on a volume that ignores file ownership, so any account can change it"
+    return None
 
 
 def resolve_directory(directory: str) -> tuple[str | None, str]:
@@ -220,7 +264,7 @@ def file_problem(info: os.stat_result, *, owners: Collection[int] | None = None)
         return "it belongs to another account"
     if stat.S_IMODE(info.st_mode) & 0o022:
         # No trusted group can be declared yet, so a group-writable mode cannot be judged and is refused.
-        return f"mode {stat.S_IMODE(info.st_mode):04o} lets group or others write it"
+        return f"mode {stat.S_IMODE(info.st_mode):04o} lets group or others write it{REPLACE_IT}"
     if info.st_nlink != 1:
-        return "it has more than one name"
+        return f"it has more than one name{REPLACE_IT}"
     return None
