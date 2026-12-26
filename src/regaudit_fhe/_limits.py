@@ -198,6 +198,29 @@ class IngressBudget:
         self.held = max(0, self.held - nbytes)
 
 
+class CallerShares:
+    """A cap on the request-body bytes one caller holds at once, so no single key can use up the shared budget.
+
+    Single event loop only.
+    """
+
+    def __init__(self, limit: int) -> None:
+        self.limit = limit
+        self.held: dict[str, int] = {}
+
+    def charge(self, caller: str, nbytes: int) -> bool:
+        total = self.held.get(caller, 0) + nbytes
+        if total > self.limit:
+            return False
+        self.held[caller] = total
+        return True
+
+    def release(self, caller: str, nbytes: int) -> None:
+        left = self.held.pop(caller, 0) - nbytes
+        if left > 0:
+            self.held[caller] = left
+
+
 class GateRefused(Exception):
     """The gate could not admit the operation. ``reason`` is ``queue_full`` or ``queue_wait_timeout``."""
 
