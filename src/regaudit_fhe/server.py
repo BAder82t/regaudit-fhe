@@ -1287,7 +1287,7 @@ def _strict_body_dependency(
             min_rate_bps=min_rate_bps,
             min_rate_grace_s=min_rate_grace_s,
         )
-        return _parse_strict_json_object(raw, max_bytes)
+        return await run_in_threadpool(_parse_strict_json_object, raw, max_bytes)
 
     if after is None:
         return dependency
@@ -1720,7 +1720,8 @@ def build_app(
             min_rate_bps=config.body_min_rate_bps,
             min_rate_grace_s=config.body_min_rate_grace_s,
         )
-        try:
+
+        def parse_and_verify() -> tuple[Any, Any]:
             payload = loads_strict(raw, max_bytes=config.max_body_bytes)
             # Bound the structure before the (much costlier) strict envelope parse. A genuine envelope is far
             # inside these limits; a refusal is the same 422 as any other malformed envelope.
@@ -1731,16 +1732,19 @@ def build_app(
             if not isinstance(env.primitive, str):
                 # Strict parsing already refuses this; kept so the 0.1.1 guarantee stays explicit.
                 raise EnvelopeFormatError("BAD_TYPE", "primitive must be a string")
-        except (CanonicalError, EnvelopeFormatError, InputLimitError) as exc:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "malformed envelope") from exc
+            return env, verify(env, policy)
+
         try:
-            # verify() may block (sqlite replay store), so keep it off the event loop, and bound how many run.
-            result = await _run_gated(
+            # Parsing a hostile body takes a while and verify() may block (sqlite replay store), so keep both off the
+            # event loop, and bound how many run.
+            env, result = await _run_gated(
                 verify_gate,
-                lambda: asyncio.ensure_future(run_in_threadpool(verify, env, policy)),
+                lambda: asyncio.ensure_future(run_in_threadpool(parse_and_verify)),
                 threading.Event(),
                 "verify",
             )
+        except (CanonicalError, EnvelopeFormatError, InputLimitError) as exc:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "malformed envelope") from exc
         except asyncio.CancelledError:
             # The request timed out or the client left, but a verification already submitted keeps running
             # and, in replay "record" mode, can still record the report as seen.

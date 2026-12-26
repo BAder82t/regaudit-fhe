@@ -90,10 +90,10 @@ def check_input_bounds(payload: Any, limits: InputLimits, primitive: str | None 
     """Raise :class:`InputLimitError` if ``payload`` exceeds ``limits``.
 
     Iterative (no recursion). A container is counted before its children are visited, so the work is
-    bounded by about ``max_total_elements`` plus the object members, each object capped at
-    ``max_array_elements``. When ``primitive`` is given, the cost limit of that primitive is applied too.
+    bounded by about ``max_total_elements`` array elements and as many objects, each object capped at
+    ``max_array_elements`` members. When ``primitive`` is given, the cost limit of that primitive is applied too.
     """
-    total = 0
+    total = objects = 0
     stack: list[tuple[Any, int]] = [(payload, 1)]
     while stack:
         node, depth = stack.pop()
@@ -108,10 +108,13 @@ def check_input_bounds(payload: Any, limits: InputLimits, primitive: str | None 
         n = len(node)
         if n > limits.max_array_elements:
             raise InputLimitError("max_array_elements", limits.max_array_elements)
-        if isinstance(node, list):  # object members are bounded per object, array elements in total
+        if isinstance(node, list):
             total += n
-            if total > limits.max_total_elements:
-                raise InputLimitError("max_total_elements", limits.max_total_elements)
+        else:
+            objects += 1
+        # Objects are counted apart from array elements: many small nested ones cost the most to parse and check.
+        if total > limits.max_total_elements or objects > limits.max_total_elements:
+            raise InputLimitError("max_total_elements", limits.max_total_elements)
         for child in children:
             if isinstance(child, (dict, list)):
                 stack.append((child, depth + 1))

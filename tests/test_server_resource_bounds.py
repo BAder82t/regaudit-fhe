@@ -89,6 +89,18 @@ def test_bounds_accept_exact_limit_and_refuse_one_more() -> None:
     assert members.value.limit == "max_array_elements"
 
 
+def test_many_small_nested_objects_count_too() -> None:
+    """Only array elements used to be summed, so a body of nested one-member objects passed every limit."""
+    lim = InputLimits(max_array_elements=100, max_total_elements=100, max_depth=16)
+    nested: Any = 0
+    for _ in range(9):
+        nested = {"a": nested}
+    check_input_bounds({str(i): nested for i in range(11)}, lim)  # 1 + 11 x 9 = 100 objects
+    with pytest.raises(InputLimitError) as caught:
+        check_input_bounds({str(i): nested for i in range(12)}, lim)
+    assert caught.value.limit == "max_total_elements"
+
+
 def test_bounds_handle_very_deep_nesting_without_recursion() -> None:
     node: Any = []
     for _ in range(5000):

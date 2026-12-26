@@ -906,3 +906,30 @@ def test_a_verify_that_times_out_before_submission_records_nothing_and_the_retry
 
     asyncio.run(go())
     assert "verify_request_abandoned" not in seen
+
+
+# ---------------------------------------------------------------------------
+# (f) one caller cannot take the server away from the others
+# ---------------------------------------------------------------------------
+
+VERIFY = "/v1/verify"
+
+
+@pytest.mark.parametrize("path", [AUDIT, VERIFY])
+def test_bodies_are_parsed_off_the_event_loop(monkeypatch: pytest.MonkeyPatch, path: str) -> None:
+    seen: list[bool] = []
+    real = server.loads_strict
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        seen.append(threading.current_thread() is threading.main_thread())
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(server, "loads_strict", spy)
+
+    async def go() -> None:
+        app = build_app(config=_cfg(allow_self_signed=True))
+        status, _, _ = await _call(app, path, _whole(GOOD_BODY))
+        assert status == (200 if path == AUDIT else 422)
+
+    asyncio.run(go())
+    assert seen == [False]
