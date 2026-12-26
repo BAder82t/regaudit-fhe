@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.2.2] - unreleased
+## [0.2.2]
 
 Security fixes only, for five problems in 0.2.1. No new features. AI-assisted engineering work; not an audit and no
 production assurance. Report formats, schemas, canonicalisation and replay semantics are unchanged. New reports carry
@@ -19,8 +19,7 @@ stricter, and so is the check of a parameter-set pin.
   - Objects count towards `REGAUDIT_FHE_MAX_TOTAL_ELEMENTS` and `REGAUDIT_FHE_VERIFY_MAX_ELEMENTS`, and bodies are parsed outside the
     event loop. A malformed `/v1/verify` body can now get 503 instead of 422 while the server is busy.
   - One caller can hold at most a quarter of `REGAUDIT_FHE_MAX_INFLIGHT_BODY_BYTES`, and gets 503 with `"reason": "ingress_share"`
-    beyond that. With
-    `REGAUDIT_FHE_AUTH_BEFORE_BODY=1` the rate limit of `/v1/audit` applies before the body is read.
+    beyond that. With `REGAUDIT_FHE_AUTH_BEFORE_BODY=1` the rate limit of `/v1/audit` applies before the body is read.
 
 ## [0.2.1] - 2026-11-01
 
