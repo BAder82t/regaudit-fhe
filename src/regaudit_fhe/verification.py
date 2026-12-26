@@ -45,8 +45,14 @@ from .replay import (
     SqliteReplayCache,
 )
 from .report_v2 import AuditEnvelopeV2, EnvelopeFormatError, _assert_plain_json
-from .reports import AuditEnvelope, canonical_json, sha256_hex, verify_signature
-from .schemas import STATEMENT_PRIMITIVES
+from .reports import (
+    SIGNATURE_ALG,
+    AuditEnvelope,
+    canonical_json,
+    sha256_hex,
+    verify_signature,
+)
+from .schemas import PRIMITIVES, STATEMENT_PRIMITIVES
 from .trust import KeyEntry, TrustStore
 
 # A versioned profile with its own rules, so that no existing parameter or profile changes meaning. Everything else in it is
@@ -459,6 +465,10 @@ def _history_state(
     return HISTORY_FRESH
 
 
+# Each entry costs one call of the policy's verifier, and anyone who handles a report can add entries.
+MAX_TIMESTAMPS = 16
+
+
 def _evaluate_timestamps(
     env: AuditEnvelope | AuditEnvelopeV2, policy: VerificationPolicy, now: datetime
 ) -> tuple[str, TimestampEvidence | None]:
@@ -474,6 +484,8 @@ def _evaluate_timestamps(
     verifier = policy.timestamp_verifier
     if verifier is None:
         return TS_UNVERIFIED, None
+    if len(env.timestamps) > MAX_TIMESTAMPS:
+        return TS_FAILED, None
     try:
         digest = env.sealed_digest()
     except CanonicalError:
@@ -637,7 +649,10 @@ def verify(env: AuditEnvelope | AuditEnvelopeV2, policy: VerificationPolicy) -> 
     except ValueError:
         issued = None
         block("MALFORMED_ENVELOPE")  # an unreadable issue time cannot be reasoned about
-    ts_status, evidence = _evaluate_timestamps(env, policy, now)
+    if integrity_valid or isinstance(env, AuditEnvelope) or not env.timestamps:
+        ts_status, evidence = _evaluate_timestamps(env, policy, now)
+    else:  # refused already: do not call the timestamp verifier for it
+        ts_status, evidence = TS_UNVERIFIED, None
     if evidence is not None:
         chronology = CHRONOLOGY_AUTHENTICATED
     elif issued is not None:
@@ -647,6 +662,12 @@ def verify(env: AuditEnvelope | AuditEnvelopeV2, policy: VerificationPolicy) -> 
     signed_not_after = evidence.gen_time.isoformat() if evidence is not None else None
     if not v2:
         note("LEGACY_V1_FORMAT")
+        if (
+            receipt.get("signature_alg") != SIGNATURE_ALG
+        ):  # outside the v1 signature, so anyone could have changed it
+            block("MALFORMED_ENVELOPE")
+        if getattr(env, "_members_left_out", False):  # a strict profile refuses the object above
+            note("UNSIGNED_MEMBERS_IGNORED")
     if store is not None and store.storage_problem is not None:  # a strict profile never gets here
         note("TRUST_STORE_STORAGE_UNSAFE")
     if policy.check_provenance:
@@ -724,12 +745,19 @@ def verify(env: AuditEnvelope | AuditEnvelopeV2, policy: VerificationPolicy) -> 
         # An unscoped entry means "every audit primitive". Issuer statements (ai_run) are a different kind
         # of claim and need the entry to name them.
         if (
-            isinstance(env.primitive, str)
-            and env.primitive in STATEMENT_PRIMITIVES
-            and (entry.primitives is None or env.primitive not in entry.primitives)
-        ) or (
-            entry.primitives is not None
-            and (not isinstance(env.primitive, str) or env.primitive not in entry.primitives)
+            (
+                isinstance(env.primitive, str)
+                and env.primitive in STATEMENT_PRIMITIVES
+                and (entry.primitives is None or env.primitive not in entry.primitives)
+            )
+            or (
+                # A report.v2 with another name does not parse.
+                not v2 and entry.primitives is None and env.primitive not in PRIMITIVES
+            )
+            or (
+                entry.primitives is not None
+                and (not isinstance(env.primitive, str) or env.primitive not in entry.primitives)
+            )
         ):
             # A report.v1 is not type-checked on parse: an unhashable primitive must be refused,
             # not raise TypeError out of the engine.
@@ -841,6 +869,9 @@ def _apply_key_lifecycle(
         or (evidence is not None and evidence.gen_time < entry.not_before)
     ):
         block("KEY_NOT_YET_VALID")
+    if entry.not_before is not None and issued is not None and issued > now + policy.clock_skew:
+        # Also without a maximum age: a later date would otherwise get a report past the start date of its key.
+        block("REPORT_FROM_FUTURE")
 
     status = entry.status
     if status == "active":
