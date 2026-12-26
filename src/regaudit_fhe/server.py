@@ -125,7 +125,7 @@ from ._limits import (
     use_limits,
 )
 from ._verification_response import response_v2
-from .canonical import CanonicalError, loads_strict
+from .canonical import MAX_INPUT_BYTES, CanonicalError, loads_strict
 from .cli import SCHEMAS, _audit_dispatch
 from .replay import ReplayCache, SqliteReplayCache
 from .report_v2 import EnvelopeFormatError, parse_envelope_strict
@@ -590,6 +590,12 @@ def load_config_from_env(*, trust_store_path: str | None = None) -> ServerConfig
     # is not even read.
     trust_path = (trust_store_path or os.environ.get("REGAUDIT_FHE_TRUST_STORE", "")).strip()
     replay_db = os.environ.get("REGAUDIT_FHE_REPLAY_DB", "").strip()
+    replay_mode = os.environ.get("REGAUDIT_FHE_REPLAY_MODE", "off").strip()
+    if replay_db and replay_mode == "off":
+        raise PolicyError(
+            "REGAUDIT_FHE_REPLAY_DB is set but REGAUDIT_FHE_REPLAY_MODE is 'off' (the default), so replays would not be "
+            "detected: set it to check or record, or remove REGAUDIT_FHE_REPLAY_DB"
+        )
     profile = os.environ.get("REGAUDIT_FHE_PROFILE", "development").strip()
     config = ServerConfig(
         api_keys=_parse_api_keys(os.environ.get("REGAUDIT_FHE_API_KEYS", "")),
@@ -612,7 +618,7 @@ def load_config_from_env(*, trust_store_path: str | None = None) -> ServerConfig
         replay_cache=SqliteReplayCache(replay_db, private_storage=profile != "development")
         if replay_db
         else None,
-        replay_mode=os.environ.get("REGAUDIT_FHE_REPLAY_MODE", "off").strip(),
+        replay_mode=replay_mode,
         trusted_proxies=tuple(
             p.strip()
             for p in os.environ.get("REGAUDIT_FHE_TRUSTED_PROXIES", "").split(",")
@@ -691,12 +697,6 @@ _RESERVED_LOG_FIELDS = frozenset(
 )
 
 
-# json.dumps(ensure_ascii=False) escapes "\n" and "\r" but leaves these Unicode line
-# separators raw, and Unicode-aware splitters (str.splitlines, some shippers) treat them as
-# record boundaries. Escaping them keeps one log record on one line; the JSON is unchanged.
-_LINE_BREAKS = {0x85: "\\u0085", 0x2028: "\\u2028", 0x2029: "\\u2029"}
-
-
 class _JSONFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         payload: dict[str, Any] = {
@@ -710,7 +710,9 @@ class _JSONFormatter(logging.Formatter):
                 continue
             if isinstance(value, (str, int, float, bool, type(None))):
                 payload[key] = value
-        return json.dumps(payload, ensure_ascii=False, sort_keys=True).translate(_LINE_BREAKS)
+        # Everything beyond ASCII is escaped, and DEL, which JSON does not require. So one record stays on one line, and
+        # characters that hide or reorder text do not reach whoever reads the log. The JSON value is unchanged.
+        return json.dumps(payload, sort_keys=True).replace("\x7f", "\\u007f")
 
 
 def configure_logging(level: int = logging.INFO) -> logging.Logger:
@@ -845,9 +847,14 @@ class BodySizeLimitMiddleware:
                 await self._reject(send, 413, f"request body exceeds limit {self.max_bytes} bytes")
 
 
+# A caller's own id is used only in this form. Anyone can send one, and it goes into every log line of the request.
+_REQUEST_ID = re.compile(r"[A-Za-z0-9._:/+=@-]{1,128}")
+
+
 class RequestIdMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
-        request_id = request.headers.get("x-request-id") or uuid.uuid4().hex
+        given = request.headers.get("x-request-id", "")
+        request_id = given if _REQUEST_ID.fullmatch(given) else uuid.uuid4().hex
         request.state.request_id = request_id
         response = await call_next(request)
         response.headers["x-request-id"] = request_id
@@ -1634,9 +1641,11 @@ def build_app(
             )
         # Read the body ourselves so the size limit also covers chunked uploads
         # that carry no Content-Length, then parse it strictly.
+        # A raised body limit is meant for audit inputs. No report the strict parser accepts is larger than this.
+        verify_bytes = min(config.max_body_bytes, MAX_INPUT_BYTES)
         raw = await _read_body(
             request,
-            config.max_body_bytes,
+            verify_bytes,
             ingress_budget,
             "verify",
             config.body_idle_timeout_s,
@@ -1647,7 +1656,7 @@ def build_app(
         )
 
         def parse_and_verify() -> tuple[Any, Any]:
-            payload = loads_strict(raw, max_bytes=config.max_body_bytes)
+            payload = loads_strict(raw, max_bytes=verify_bytes)
             # Bound the structure before the (much costlier) strict envelope parse. A genuine envelope is far
             # inside these limits; a refusal is the same 422 as any other malformed envelope.
             check_input_bounds(payload, verify_limits)
@@ -1717,6 +1726,10 @@ def build_app(
 # h11 parser has the same limit built in; its httptools parser has none and buffered one header without end.
 MAX_HEADER_BYTES = 64 * 1024
 
+# How long a client may leave an answer unread once the send buffer is full. Without this it holds its connection, and with
+# enough connections nobody else is served.
+WRITE_STALL_S = 10.0
+
 _HEADERS_TOO_LARGE = b"HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
 
 
@@ -1743,6 +1756,7 @@ def header_deadline_protocol(timeout_s: float) -> Any:
 
     class HeaderDeadlineProtocol(base):
         _header_timer: asyncio.TimerHandle | None = None
+        _write_timer: asyncio.TimerHandle | None = None
         _unfinished = (
             0  # bytes since the parser last completed a header block or delivered body bytes
         )
@@ -1785,8 +1799,31 @@ def header_deadline_protocol(timeout_s: float) -> Any:
             elif self._header_timer is None:
                 self._arm_header_timer()
 
+        def pause_writing(self) -> None:
+            super().pause_writing()
+            if self._write_timer is None:
+                self._write_timer = asyncio.get_running_loop().call_later(
+                    WRITE_STALL_S, self._write_stalled
+                )
+
+        def resume_writing(self) -> None:
+            self._disarm_write_timer()
+            super().resume_writing()
+
+        def _disarm_write_timer(self) -> None:
+            if self._write_timer is not None:
+                self._write_timer.cancel()
+                self._write_timer = None
+
+        def _write_stalled(self) -> None:
+            self._write_timer = None
+            transport = getattr(self, "transport", None)
+            if transport is not None:
+                transport.abort()  # close() would wait for the unread bytes
+
         def connection_lost(self, exc: Exception | None) -> None:
             self._disarm_header_timer()
+            self._disarm_write_timer()
             super().connection_lost(exc)
 
         if counts_headers:
@@ -1822,6 +1859,9 @@ def uvicorn_options_from_env() -> dict[str, Any]:
     if graceful:
         options["timeout_graceful_shutdown"] = graceful
     header_s = _env_seconds("REGAUDIT_FHE_HEADER_TIMEOUT_S", 10.0)
+    # By default uvicorn takes the client address from X-Forwarded-For if the request comes from this machine, so a local
+    # program could write any address into the log. check_dev_exposure reads the header itself, for trusted proxies only.
+    options["proxy_headers"] = False
     protocol = header_deadline_protocol(header_s)
     if protocol is not None:
         options["http"] = protocol
