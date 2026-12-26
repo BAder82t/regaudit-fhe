@@ -4,8 +4,8 @@
 
 | Version | Status |
 | --- | --- |
-| `0.2.1` (published 2026-11-01) | Latest release; receives security updates. |
-| `0.2.0`, `0.1.1`, `0.1.0` | Still on PyPI, not yanked; not supported. Upgrade to the latest release. |
+| `0.2.2` | Latest release; receives security updates. |
+| `0.2.1`, `0.2.0`, `0.1.1`, `0.1.0` | Still on PyPI, not yanked; not supported. Upgrade to the latest release. |
 
 Only the latest release receives security updates. See `CHANGELOG.md` and
 `docs/releases/` for what each release contains and its known limitations. These
@@ -16,7 +16,15 @@ The release records for `0.1.1` and `0.2.0` use wording about review ("waived") 
 [erratum](docs/releases/ERRATUM_2026-11-19_REVIEW_WAIVER_WORDING.md) explains what that wording does and does not
 mean. The records themselves are unchanged.
 
+## Fixed in 0.2.2
+
+Server resource limits, and a way around a parameter-set pin, in 0.2.1 and earlier are described in
+[docs/advisories/server-limits-and-parameter-pin-0.2.1.md](docs/advisories/server-limits-and-parameter-pin-0.2.1.md).
+Upgrade to 0.2.2.
+
 ## Known limitations
+
+The four advisories below were written for 0.2.1. **They also apply to 0.2.2**, which does not change this behaviour.
 
 The issuer attribution limitation in v0.2.1 is described in
 [docs/advisories/issuer-attribution-0.2.1.md](docs/advisories/issuer-attribution-0.2.1.md).
