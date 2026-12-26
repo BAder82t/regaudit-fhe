@@ -27,6 +27,10 @@ This server is **not a privacy boundary** by itself.
     request (self-signed ``report.v1``), so its output can verify at most as
     ``SELF_SIGNED_ONLY``. Issuer identity comes only from a trust store the
     verifier holds.
+  - With a signing key configured (opt-in), ``/v1/audit/*`` returns a
+    ``report.v2`` signed with that key instead. The server then signs whatever
+    a caller with the ``audit:sign`` scope asks it to compute. The report shows
+    who issued it, not that the inputs were real.
 
 The server logs the warning on startup and surfaces it in the
 ``/readyz`` response.
@@ -66,6 +70,11 @@ Configuration via environment variables (see docs/DEPLOYMENT.md):
     REGAUDIT_FHE_MAX_CONCURRENT_VERIFIES - verifications computed at once (default 4)
     REGAUDIT_FHE_MAX_INFLIGHT_BODY_BYTES - request-body bytes buffered at once across requests
                                          (default: the larger of 32 MiB and twice the body limit)
+    REGAUDIT_FHE_SIGNING_KEY           - private key file (PEM); turns on signing with a real key. Needs the next three
+    REGAUDIT_FHE_SIGNING_KEY_ID, REGAUDIT_FHE_SIGNING_ISSUER, REGAUDIT_FHE_SIGNING_DEPLOYMENT_ID
+                                       - the identity stated in every report
+    REGAUDIT_FHE_SIGNING_KEY_PASSPHRASE_FILE - file with the passphrase of an encrypted key
+    REGAUDIT_FHE_SIGNING_AUDIENCE      - comma-separated verifier names put in every report
     REGAUDIT_FHE_TIMEOUT_KEEP_ALIVE_S, REGAUDIT_FHE_HEADER_TIMEOUT_S,
     REGAUDIT_FHE_LIMIT_CONCURRENCY, REGAUDIT_FHE_TIMEOUT_GRACEFUL_SHUTDOWN_S,
     REGAUDIT_FHE_SWITCH_INTERVAL_S
@@ -123,11 +132,13 @@ from ._limits import (
     check_input_bounds,
     use_limits,
 )
+from ._server_signing import ServerSigner, SignerUnavailable, ready_signer, signing_settings
 from ._verification_response import response_v2
 from .canonical import CanonicalError, loads_strict
-from .cli import SCHEMAS, _audit_dispatch
+from .cli import SCHEMAS, _audit_dispatch, _run_primitive
 from .replay import ReplayCache, SqliteReplayCache
-from .report_v2 import EnvelopeFormatError, parse_envelope_strict
+from .report_v2 import AuditEnvelopeV2, EnvelopeFormatError, envelope_v2, parse_envelope_strict
+from .reports import KeyProvider, commitments_for
 from .schemas import SchemaError, list_schemas, load_schema
 from .trust import TrustStore
 from .verification import (
@@ -160,12 +171,23 @@ PRIVACY_WARNING = (
     "no encrypted path exists in this server. See server module "
     "docstring and docs/DEPLOYMENT.md before exposing publicly."
 )
+# Shown instead of PRIVACY_WARNING when the server signs with a configured key.
+SIGNING_WARNING = (
+    "regaudit-fhe HTTP server: NOT A PRIVACY BOUNDARY by itself. The "
+    "audit routes run plaintext functions and sign with the configured key "
+    "whatever a caller with the audit:sign scope sends. A report shows who "
+    "issued it, not that its inputs were real. No encrypted path exists in "
+    "this server. See docs/DEPLOYMENT.md before exposing publicly."
+)
 
 
 SCOPE_RUN = "audit:run"
 SCOPE_VERIFY = "audit:verify"
 SCOPE_READ = "audit:read"
 SCOPE_ADMIN = "admin"
+SCOPE_SIGN = (
+    "audit:sign"  # not part of admin: the right to issue trusted reports is granted by name
+)
 
 
 # ---------------------------------------------------------------------------
@@ -227,6 +249,15 @@ class ServerConfig:
     # A genuine envelope is depth 4 or less and holds fewer than 20 members per container.
     verify_max_json_depth: int = 16
     verify_max_elements: int = 65536
+    # Sign /v1/audit results with this key as report.v2 (docs/DEPLOYMENT.md, "Signing with a real key"). None keeps
+    # the throwaway key and report.v1. An embedding program passes any KeyProvider, for example a
+    # CallableKeyProvider in front of a KMS. Callers then need the audit:sign scope too.
+    signer: KeyProvider | None = field(default=None, repr=False)
+    signing_deployment_id: str | None = None
+    signing_audience: tuple[str, ...] = ()
+    signing_timeout_s: float = 10.0
+    # Set when the key came from an unencrypted file, so that startup can say so.
+    signing_key_unencrypted: bool = False
 
     def verification_policy(self) -> VerificationPolicy:
         """The single verification policy for this deployment (raises PolicyError)."""
@@ -651,6 +682,7 @@ def load_config_from_env(*, trust_store_path: str | None = None) -> ServerConfig
         verify_max_elements=_env_int(
             "REGAUDIT_FHE_VERIFY_MAX_ELEMENTS", 65536, minimum=1024, maximum=1 << 31
         ),
+        **signing_settings(),
     )
     validate_trust_config(config)
     validate_numeric_config(config)
@@ -1056,7 +1088,7 @@ def make_auth_dependency(
 def _check_scopes(caller: Caller, required: Iterable[str]) -> Caller:
     required_set = frozenset(required)
     if SCOPE_ADMIN in caller.scopes:
-        return caller
+        required_set &= {SCOPE_SIGN}  # admin covers every other scope
     missing = required_set - caller.scopes
     if missing:
         raise HTTPException(
@@ -1064,6 +1096,40 @@ def _check_scopes(caller: Caller, required: Iterable[str]) -> Caller:
             detail=f"missing required scope(s): {','.join(sorted(missing))}",
         )
     return caller
+
+
+def _configured_signer(config: ServerConfig) -> ServerSigner | None:
+    """The checked signer, or None when signing is off. Raises PolicyError; there is no fallback key."""
+    return ready_signer(
+        config.signer,
+        deployment_id=config.signing_deployment_id,
+        audience=config.signing_audience,
+        timeout_s=config.signing_timeout_s,
+        slots=config.max_concurrent_audits,
+        dev_mode=config.dev_mode,
+        can_sign=any(
+            SCOPE_SIGN in scopes and (SCOPE_RUN in scopes or SCOPE_ADMIN in scopes)
+            for scopes in config.api_keys.values()
+        ),
+    )
+
+
+def _signed_report(
+    config: ServerConfig,
+    signer: ServerSigner,
+    primitive: str,
+    report: Any,
+    payload: dict[str, Any],
+) -> AuditEnvelopeV2:
+    """Everything that names the issuer comes from the configuration, nothing from the caller."""
+    return envelope_v2(
+        primitive,
+        report,
+        signer=signer,
+        deployment_id=str(config.signing_deployment_id),
+        audience=list(config.signing_audience) or None,
+        input_commitments=commitments_for(payload),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1328,6 +1394,7 @@ def build_app(
     config = config or load_config_from_env()
     validate_numeric_config(config)
     policy = config.verification_policy()
+    signer = _configured_signer(config)
     logger = logger or configure_logging()
     rate_limiter = TokenBucketRateLimiter(config.rate_limit_per_min)
     # An explicit key is validated, never silently replaced: a bad one is a configuration error.
@@ -1335,7 +1402,17 @@ def build_app(
 
     if config.dev_mode:
         logger.warning("dev_mode_enabled", extra={"warning": "auth disabled, do not use in prod"})
-    logger.warning("privacy_boundary_warning", extra={"warning": PRIVACY_WARNING})
+    boundary_warning = PRIVACY_WARNING if signer is None else SIGNING_WARNING
+    logger.warning("privacy_boundary_warning", extra={"warning": boundary_warning})
+    if signer is not None:
+        logger.info(
+            "signing_enabled", extra={"issuer": signer.issuer, "signing_key_id": signer.key_id}
+        )
+        if config.signing_key_unencrypted:
+            logger.warning(
+                "signing_key_not_encrypted",
+                extra={"warning": "anyone who can read the key file can sign as this issuer"},
+            )
 
     app = FastAPI(
         title="regaudit-fhe",
@@ -1399,7 +1476,8 @@ def build_app(
 
         return dep
 
-    run_auth = authed_with(SCOPE_RUN)  # one callable, so FastAPI resolves it once per request
+    # One callable, so FastAPI resolves it once per request.
+    run_auth = authed_with(SCOPE_RUN) if signer is None else authed_with(SCOPE_RUN, SCOPE_SIGN)
 
     def rate_limit_or_raise(caller: Caller) -> None:
         if not rate_limiter.acquire(caller.key_id):
@@ -1438,7 +1516,7 @@ def build_app(
             content={
                 "ready": ready,
                 "error": error,
-                "privacy_boundary_warning": PRIVACY_WARNING,
+                "privacy_boundary_warning": boundary_warning,
             },
         )
 
@@ -1529,8 +1607,38 @@ def build_app(
         def work() -> Any:
             if cancelled.is_set():  # the request is gone before the job began
                 return None
+            if signer is None:
+                with use_limits(config.input_limits):
+                    return _audit_dispatch(primitive, payload)
             with use_limits(config.input_limits):
-                return _audit_dispatch(primitive, payload)
+                report = _run_primitive(primitive, payload)
+            if cancelled.is_set():  # nobody is waiting: do not issue a report
+                return None
+            # Logged here, not after the request, so that a request that timed out still leaves a record.
+            try:
+                env = _signed_report(config, signer, primitive, report, payload)
+            except SignerUnavailable as exc:
+                logger.error(
+                    "signer_unavailable",
+                    extra={
+                        "key_id": caller.key_id,
+                        "reason": exc.reason,
+                        "request_gone": cancelled.is_set(),
+                    },
+                )
+                raise
+            logger.info(
+                "report_signed",
+                extra={
+                    "key_id": caller.key_id,
+                    "primitive": primitive,
+                    "signing_key_id": env.key_id,
+                    "audit_run_id": env.audit_run_id,
+                    "envelope_digest": env.receipt["sha256"],
+                    "request_gone": cancelled.is_set(),
+                },
+            )
+            return env
 
         try:
             env = await _run_gated(
@@ -1539,6 +1647,13 @@ def build_app(
                 cancelled,
                 "audit",
             )
+        except SignerUnavailable as exc:
+            raise _Refusal(
+                503,
+                "SIGNER_UNAVAILABLE",
+                "the report could not be signed; no report was issued",
+                operation="audit",
+            ) from exc
         except SchemaError as exc:
             raise HTTPException(422, _bounded_detail(str(exc))) from exc
         except (ValueError, OverflowError) as exc:

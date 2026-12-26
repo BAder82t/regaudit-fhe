@@ -45,8 +45,8 @@ exactly what is checked automatically, what is only partly done, and what is not
 | JSON Schemas                            | Shipped; validated on every CLI / API request.                                      |
 | HTTP reference server                   | Bearer-token scopes, input and concurrency limits, structured logs, CORS allow-list, |
 |                                         | `DEV_MODE` non-loopback bind refusal. It runs the plaintext functions and signs with |
-|                                         | an ephemeral key (self-signed `report.v1`). No TLS and no encrypted path. A proxy is |
-|                                         | still required.                                                                     |
+|                                         | an ephemeral key (self-signed `report.v1`), or with a configured key (`report.v2`, opt-in, unreleased). No TLS |
+|                                         | and no encrypted path. A proxy is still required.                                   |
 | Concurrency-safe depth state            | `ContextVar`-backed `last_depth` / `last_depths`; cross-thread / asyncio isolated.  |
 | Reproducible wheel                      | CI builds twice with pinned `SOURCE_DATE_EPOCH`, asserts SHA-256 stable.            |
 | Sigstore-signed wheel + sdist           | Keyless OIDC bundles attached to every GitHub Release.                              |
@@ -63,7 +63,6 @@ exactly what is checked automatically, what is only partly done, and what is not
 | High-assurance historical verification  | Not implemented.                                                                    |
 | Evaluator / key-holder separation       | The encrypted path still encrypts, evaluates and decrypts in one process.           |
 | External security audit                 | Not performed. Reviews of the trust core were internal.                             |
-| `report.v2` from the HTTP audit         | Not yet: `/v1/audit/*` emits `report.v1` (ephemeral key). The CLI emits `report.v2` with `audit --signing-key`. |
 | Post-quantum authentication             | Not provided (Ed25519).                                                             |
 
 `regaudit-fhe` is a dependency you can bring into a compliance
@@ -118,7 +117,7 @@ The current release ships:
   accountant, and a signed `dp` disclosure block in the envelope),
 - JSON Schemas for every input, output, and the envelope itself,
 - the HTTP reference audit server (plaintext functions, ephemeral-key
-  self-signed `report.v1`, no encrypted path) with constant-time bearer-token
+  self-signed `report.v1` unless a signing key is configured, no encrypted path) with constant-time bearer-token
   compare, opaque hashed key_id in logs, scopes, body-size limit,
   rate limiting, structured logs, CORS controls, and a `DEV_MODE`
   non-loopback bind guard,

@@ -132,7 +132,9 @@ Subject ──[CKKS public key]──> Subject encrypts inputs locally
 - `input_commitments[].sha256` are hashes of the inputs the issuer chose to
   commit to, taken over the payload the caller supplied by name. Someone
   holding the same inputs can compare them. They do not show that the inputs
-  were encrypted, and the HTTP server's path does not produce them.
+  were encrypted. The HTTP server produces them only when it signs with a
+  configured key. They have no salt, so someone who can guess a small input
+  can check the guess.
 - Optional `timestamp.token_b64` field carries an RFC 3161 TSA
   response when an external timestamp authority is wired into the
   signer. Without a verified token, a timestamp in a report is the signer's
@@ -277,6 +279,15 @@ The library does not defend against:
   the signing key entirely is out of scope — defense relies on
   KMS-backed signing keys and key-chain rotation handled at the
   deployment layer.
+- **An authorised caller of a signing server.** With a signing key configured
+  (opt-in), the HTTP server signs the result it computes from whatever a caller
+  with the `audit:sign` scope sends. False inputs give a report that verifies
+  as `TRUSTED`. The report shows who issued it, not that the inputs were real.
+  The scope is separate from `admin`, callers cannot choose the issuer,
+  deployment, audience, run ID or time, and each signed report is logged with
+  the caller. Whoever controls the host can sign with the key until verifiers
+  mark it as compromised. A KMS keeps the key from being copied, not from
+  being used. See [DEPLOYMENT.md](DEPLOYMENT.md#signing-with-a-real-key).
 - **Malicious Auditor.** An Auditor who decrypts and then leaks the
   decrypted aggregate is a policy / contract / regulator-discipline
   problem, not a cryptographic problem. The library does not blind

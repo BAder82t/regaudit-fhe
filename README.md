@@ -140,7 +140,7 @@ This is abridged. The full format is in [Report format and JSON schemas](https:/
 
 ## Encrypted calculation (optional, experimental)
 
-You do not need encryption to sign or verify a report. The calculations run on plaintext by default, and the command line and the HTTP server only run that plaintext path. The HTTP server's `/v1/audit/*` routes call the plaintext functions and sign with an ephemeral key generated for each request, so the report is self-signed `report.v1`. No encrypted path exists in the server.
+You do not need encryption to sign or verify a report. The calculations run on plaintext by default, and the command line and the HTTP server only run that plaintext path. The HTTP server's `/v1/audit/*` routes call the plaintext functions and sign with an ephemeral key generated for each request, so the report is self-signed `report.v1`, unless you [configure a signing key](docs/DEPLOYMENT.md#signing-with-a-real-key) (unreleased). No encrypted path exists in the server.
 
 An optional library backend (`[fhe]`) can run the calculations on CKKS encrypted data. In its current form, the same process holds the key and sees both the inputs and the result. This is not yet a deployment where the data holder and the evaluator are different parties. The encrypted backend is experimental and has not been independently qualified. See [Primitives](https://github.com/BAder82t/regaudit-fhe/blob/master/docs/PRIMITIVES.md#encrypted-execution-needs-fhe).
 

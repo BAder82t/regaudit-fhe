@@ -161,6 +161,10 @@ SECURITY_GATE_MODULES: dict[str, dict[str, object]] = {
     },
     # HTTP verify and server trust paths (fail closed, auth, hardening)
     "tests/test_server_trust.py": {"min_tests": 71, "why": "HTTP verify and server trust paths"},
+    "tests/test_server_signing.py": {
+        "min_tests": 114,
+        "why": "server signing key: permission, startup refusals, no fallback key, no secret in output",
+    },
     "tests/test_server_hardening.py": {
         "min_tests": 32,
         "why": "HTTP verify and server trust paths",
@@ -553,6 +557,7 @@ SCOPES: dict[str, dict[str, object]] = {
             "tests/test_server_body_limits.py": "needs the server extra (fastapi, uvicorn), which a [dev] install lacks",
             "tests/test_server_hardening.py": "needs the server extra (fastapi, uvicorn), which a [dev] install lacks",
             "tests/test_server_security_maintenance.py": "needs the server extra (fastapi, uvicorn), which a [dev] install lacks",
+            "tests/test_server_signing.py": "needs the server extra (fastapi, uvicorn), which a [dev] install lacks",
             "tests/test_server_trust.py": "needs the server extra (fastapi, uvicorn), which a [dev] install lacks",
             "tests/test_storage_policy_paths.py": "needs the server extra (fastapi, uvicorn), which a [dev] install lacks",
             "tests/test_trust_store_storage_policy.py": "needs the server extra (fastapi, uvicorn), which a [dev] install lacks",

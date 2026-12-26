@@ -29,6 +29,8 @@ _ACL_READ_ONLY_RIGHTS = frozenset(
         "readsecurity",
     }
 )
+# For a secret, reading is the harm too.
+_ACL_SECRET_SAFE_RIGHTS = _ACL_READ_ONLY_RIGHTS - {"read", "list"}
 _ACL_FLAGS = frozenset(
     {"inherited", "file_inherit", "directory_inherit", "limit_inherit", "only_inherit"}
 )
@@ -45,8 +47,12 @@ def platform_problem() -> str | None:
     return None
 
 
-def _acl_text_problem(text: str, what: str) -> str | None:
-    """A macOS ACL: an allow entry with any right beyond reading, for anyone but us or root, is refused."""
+def _acl_text_problem(text: str, what: str, *, secret: bool = False) -> str | None:
+    """A macOS ACL: an allow entry with any right beyond reading, for anyone but us or root, is refused.
+
+    With ``secret`` an entry that allows reading is refused too.
+    """
+    harmless = _ACL_SECRET_SAFE_RIGHTS if secret else _ACL_READ_ONLY_RIGHTS
     lines = [line for line in text.splitlines() if line and not line.startswith("!#acl")]
     euid = os.geteuid()
     for line in lines:
@@ -61,12 +67,14 @@ def _acl_text_problem(text: str, what: str) -> str | None:
             continue
         if principal.startswith("user:") and identifier in (str(euid), "0"):
             continue
-        if set(rights.split(",")) - _ACL_READ_ONLY_RIGHTS:
-            return f"an ACL on {what} lets another principal write it"
+        if set(rights.split(",")) - harmless:
+            return f"an ACL on {what} lets another principal {'read or write' if secret else 'write'} it"
     return None
 
 
-def _macos_acl_problem(what: str, fd: int | None, path: str | None) -> str | None:
+def _macos_acl_problem(
+    what: str, fd: int | None, path: str | None, *, secret: bool = False
+) -> str | None:
     """``fd`` for an opened file. ``path`` for a directory, without following a link."""
     try:
         libc = ctypes.CDLL(None, use_errno=True)
@@ -95,7 +103,9 @@ def _macos_acl_problem(what: str, fd: int | None, path: str | None) -> str | Non
         if not text:
             return f"the ACL on {what} cannot be read reliably"
         try:
-            return _acl_text_problem(ctypes.string_at(text, size.value).decode("utf-8"), what)
+            return _acl_text_problem(
+                ctypes.string_at(text, size.value).decode("utf-8"), what, secret=secret
+            )
         except UnicodeDecodeError:
             return f"the ACL on {what} cannot be read reliably"
         finally:
@@ -111,6 +121,14 @@ def acl_problem(what: str, *, fd: int | None = None, path: str | None = None) ->
     if platform != "darwin":
         return None
     return _macos_acl_problem(what, fd, path)
+
+
+def secret_acl_problem(what: str, fd: int) -> str | None:
+    """Like :func:`acl_problem`, for a file whose content is secret. On Linux the group bits show read access too."""
+    platform: str = sys.platform
+    if platform != "darwin":
+        return None
+    return _macos_acl_problem(what, fd, None, secret=True)
 
 
 def _directory_entry_problem(

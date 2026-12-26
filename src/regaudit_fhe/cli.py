@@ -21,7 +21,6 @@ import hashlib
 import json
 import math
 import os
-import stat
 import sys
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
@@ -44,6 +43,16 @@ from . import (
 from ._key_file import PassphraseError, encrypted_pkcs8_pem, passphrase_from_text
 from ._keys import load_ed25519_public_key, spki_fingerprint
 from ._limits import active_limits, check_primitive_cost
+from ._signing_key import (
+    IS_ENCRYPTED,
+    MAX_PASSPHRASE_FILE_BYTES,
+    NOT_A_KEY,
+    NOT_ED25519,
+    NOT_ENCRYPTED,
+    KeyFileError,
+    open_private_key,
+)
+from ._signing_key import read_private_file as _read_private_file
 from ._store_write import (
     DurabilityNotConfirmed,
     StoreLockError,
@@ -263,12 +272,6 @@ def _cmd_audit(args: argparse.Namespace) -> int:
     return 0
 
 
-ENCRYPTED_PEM = b"-----BEGIN ENCRYPTED PRIVATE KEY-----"
-# The header of an encrypted key in OpenSSL's traditional (pre-PKCS#8) format. Such a key is never Ed25519.
-TRADITIONAL_ENCRYPTED_PEM = b"Proc-Type: 4,ENCRYPTED"
-MAX_PASSPHRASE_FILE_BYTES = 4096
-
-
 def _read_passphrase(
     file: str | None, env: str | None, file_flag: str, env_flag: str
 ) -> bytes | None:
@@ -346,43 +349,22 @@ def _signing_args(args: argparse.Namespace) -> Signer | int | None:
     except PassphraseError as exc:
         sys.stderr.write(f"{exc}\n")
         return 2
-    encrypted = ENCRYPTED_PEM in pem or TRADITIONAL_ENCRYPTED_PEM in pem
-    if encrypted and passphrase is None:
-        sys.stderr.write(
-            f"{args.signing_key!r} is an encrypted key: pass --signing-key-passphrase-file FILE or "
-            "--signing-key-passphrase-env NAME\n"
-        )
-        return 2
-    if not encrypted and passphrase is not None:
-        sys.stderr.write(
-            f"{args.signing_key!r} is not encrypted, but a passphrase was given. Drop the passphrase option, or "
-            "create an encrypted key with 'regaudit-fhe keygen --passphrase-file FILE'.\n"
-        )
-        return 2
-    if not encrypted:
-        try:
-            return Signer.from_pem(
-                issuer=args.issuer, key_id=args.key_id, private_pem=pem, password=None
-            )
-        except (ValueError, TypeError) as exc:
-            sys.stderr.write(
-                f"cannot load {args.signing_key!r} as an unencrypted Ed25519 private key (PEM): "
-                f"{type(exc).__name__}\n"
-            )
-            return 2
     try:
-        private_key = serialization.load_pem_private_key(pem, password=passphrase)
-    except (ValueError, TypeError) as exc:
-        sys.stderr.write(
-            f"cannot open {args.signing_key!r}: wrong passphrase, or the file is damaged: "
-            f"{type(exc).__name__}\n"
+        private_key = open_private_key(pem, passphrase)
+    except KeyFileError as exc:
+        name = repr(args.signing_key)
+        message = {
+            IS_ENCRYPTED: f"{name} is an encrypted key: pass --signing-key-passphrase-file FILE or "
+            "--signing-key-passphrase-env NAME",
+            NOT_ENCRYPTED: f"{name} is not encrypted, but a passphrase was given. Drop the passphrase option, or "
+            "create an encrypted key with 'regaudit-fhe keygen --passphrase-file FILE'.",
+            NOT_A_KEY: f"cannot load {name} as an unencrypted Ed25519 private key (PEM): {exc.cause}",
+            NOT_ED25519: f"{name} opened with the passphrase, but it is not an Ed25519 private key; "
+            "reports are signed with Ed25519 only",
+        }.get(
+            exc.reason, f"cannot open {name}: wrong passphrase, or the file is damaged: {exc.cause}"
         )
-        return 2
-    if not isinstance(private_key, Ed25519PrivateKey):
-        sys.stderr.write(
-            f"{args.signing_key!r} opened with the passphrase, but it is not an Ed25519 private key; "
-            "reports are signed with Ed25519 only\n"
-        )
+        sys.stderr.write(message + "\n")
         return 2
     return Signer(
         issuer=args.issuer,
@@ -390,35 +372,6 @@ def _signing_args(args: argparse.Namespace) -> Signer | int | None:
         private_key=private_key,
         public_key=private_key.public_key(),
     )
-
-
-def _read_private_file(path: str, limit: int | None = None) -> bytes:
-    """The bytes of a private file that other local users cannot read (like ssh does).
-
-    The file is opened once and the checks run on what was opened, so a file swapped in between a check and
-    the read is never used. A symlink is followed and its target is checked. A regular file or a pipe (as
-    from ``<(command)``) is read; a directory, device or socket is refused. The open does not wait for a
-    writer, so a named FIFO that nobody writes to reads as empty instead of blocking. At most ``limit``
-    bytes are read when one is given.
-    """
-    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
-    try:
-        info = os.fstat(fd)
-        if not (stat.S_ISREG(info.st_mode) or stat.S_ISFIFO(info.st_mode)):
-            raise OSError(f"{path!r} is not a regular file or a pipe")
-        mode = stat.S_IMODE(info.st_mode)
-        if os.name == "posix" and mode & 0o077:
-            raise OSError(f"permissions {mode:04o} are too open; run: chmod 600 {path}")
-        if stat.S_ISFIFO(info.st_mode):
-            import fcntl  # POSIX only, like FIFOs
-
-            # Read a pipe in blocking mode so data still being written is waited for. With no writer the
-            # read returns end-of-file at once.
-            fcntl.fcntl(fd, fcntl.F_SETFL, fcntl.fcntl(fd, fcntl.F_GETFL) & ~os.O_NONBLOCK)
-        with os.fdopen(fd, "rb", closefd=False) as handle:
-            return handle.read() if limit is None else handle.read(limit)
-    finally:
-        os.close(fd)
 
 
 def _write_new_file(path: str, data: bytes, mode: int) -> None:
