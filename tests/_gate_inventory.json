@@ -4974,6 +4974,7 @@
   },
   "tests/test_schema_validation.py": {
    "functions": {
+    "test_a_payload_that_breaks_the_schema_everywhere_gives_a_few_errors_not_one_per_element": "7b3ee9bad9b8b8a7e91e279e3b2bfb588ba18dd97d47d116d89d98ac54657e16",
     "test_bundle_includes_thirteen_schemas": "94544bb6f9d012f26d4505de4a330e6472e7db64f73111e146607d040e3dbbf9",
     "test_calibration_score_array_must_be_nonempty": "65b32abdb8d4d5e02c1fc41fb9f8e98c20a6a7bfacd206f948b13b907b404a32",
     "test_cli_dispatch_rejects_invalid_input": "94c3e1777fb15521bf920a9c7b09d5cbe1ea9d4d304b1da31b601e9829b255e0",
@@ -4998,6 +4999,7 @@
     "test_valid_input_passes_validation": "63cca40dfc5ee3d95ab4595e7c7bcf1ae350a865332edd05a2f9dc9fcb27f348"
    },
    "ids": [
+    "test_a_payload_that_breaks_the_schema_everywhere_gives_a_few_errors_not_one_per_element",
     "test_bundle_includes_thirteen_schemas",
     "test_calibration_score_array_must_be_nonempty",
     "test_cli_dispatch_rejects_invalid_input",
@@ -6635,6 +6637,9 @@
   "tests/test_verification_engine.py": {
    "functions": {
     "test_a_forgery_cannot_burn_a_genuine_audit_run_id": "8645092946a6273e4ab3ed0ab60e37b7ad41dc4f0c10514a88162aa2972a82ce",
+    "test_a_pin_compares_the_signed_parameters_not_the_hash_the_signer_states": "dcb64e6edf65f3d9366f5d96ac34f6ceda5a4569d36240311f5b4cf0462256db",
+    "test_a_pin_holds_in_the_older_v1_functions": "00e16f9f909ffcbf1129fe580f8b7fce82d8972884b3924ca8d5bf9f86159e7e",
+    "test_a_pin_refuses_parameters_whose_hash_cannot_be_computed": "7a0e1b71ecc3bc8370e5928956d1664fd080a330976969c74dc73443313b3bb3",
     "test_a_token_over_a_different_signed_artifact_does_not_verify": "8595b217ff8b1b548d9e54c166019c5d1244ea6263abc7a1bdd0dd003625955d",
     "test_accepted_is_true_only_for_trusted": "5029c1a2450f117eaee65eba498b472947d78cc276151834f135c9d640552d6f",
     "test_active_key_before_not_before_is_refused": "86030a634e2d3ccc0feffe2476b5d57f3bf49e071332af3d19484c3ac3753a2b",
@@ -6697,6 +6702,20 @@
    },
    "ids": [
     "test_a_forgery_cannot_burn_a_genuine_audit_run_id",
+    "test_a_pin_compares_the_signed_parameters_not_the_hash_the_signer_states[change0-confidential]",
+    "test_a_pin_compares_the_signed_parameters_not_the_hash_the_signer_states[change0-development]",
+    "test_a_pin_compares_the_signed_parameters_not_the_hash_the_signer_states[change0-high-assurance]",
+    "test_a_pin_compares_the_signed_parameters_not_the_hash_the_signer_states[change0-secure-v1]",
+    "test_a_pin_compares_the_signed_parameters_not_the_hash_the_signer_states[change1-confidential]",
+    "test_a_pin_compares_the_signed_parameters_not_the_hash_the_signer_states[change1-development]",
+    "test_a_pin_compares_the_signed_parameters_not_the_hash_the_signer_states[change1-high-assurance]",
+    "test_a_pin_compares_the_signed_parameters_not_the_hash_the_signer_states[change1-secure-v1]",
+    "test_a_pin_compares_the_signed_parameters_not_the_hash_the_signer_states[change2-confidential]",
+    "test_a_pin_compares_the_signed_parameters_not_the_hash_the_signer_states[change2-development]",
+    "test_a_pin_compares_the_signed_parameters_not_the_hash_the_signer_states[change2-high-assurance]",
+    "test_a_pin_compares_the_signed_parameters_not_the_hash_the_signer_states[change2-secure-v1]",
+    "test_a_pin_holds_in_the_older_v1_functions",
+    "test_a_pin_refuses_parameters_whose_hash_cannot_be_computed",
     "test_a_token_over_a_different_signed_artifact_does_not_verify",
     "test_accepted_is_true_only_for_trusted",
     "test_active_key_before_not_before_is_refused",

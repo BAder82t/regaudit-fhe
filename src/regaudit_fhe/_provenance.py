@@ -20,6 +20,7 @@ Licensed under AGPL-3.0-or-later.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from .canonical import CanonicalError
@@ -30,6 +31,22 @@ UNVERIFIABLE = "UNVERIFIABLE"
 CONTRADICTION = "CONTRADICTION"
 
 _PARAMETER_SET_KEYS = frozenset(ParameterSet().to_dict())
+
+
+def pin_matches(env: Any, pin: str) -> bool:
+    """Whether the signed parameters are the pinned ones.
+
+    The declared ``parameter_set_hash`` alone proves nothing: the signer chose it. So the hash is computed from the
+    ``parameter_set`` that was signed, and both must equal ``pin``.
+    """
+    parameter_set = getattr(env, "parameter_set", None)
+    if not isinstance(parameter_set, Mapping):
+        return False
+    try:
+        actual = sha256_hex(canonical_json(parameter_set))
+    except (CanonicalError, TypeError, ValueError, RecursionError):
+        return False
+    return bool(actual == pin and env.parameter_set_hash == pin)
 
 
 def check_provenance(env: Any) -> tuple[str, str]:

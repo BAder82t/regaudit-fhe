@@ -36,7 +36,7 @@ SECURITY_GATE_MODULES: dict[str, dict[str, object]] = {
     "tests/test_replay_shared_and_omitted.py": {"min_tests": 10, "why": "replay protection"},
     "tests/test_replay_migration.py": {"min_tests": 76, "why": "replay protection"},
     # report / envelope verification (verdicts, strict parsing, signatures, tamper, forged and self-signed evidence)
-    "tests/test_verification_engine.py": {"min_tests": 77, "why": "report / envelope verification"},
+    "tests/test_verification_engine.py": {"min_tests": 91, "why": "report / envelope verification"},
     "tests/test_verify_trusted.py": {"min_tests": 24, "why": "report / envelope verification"},
     "tests/test_valid_signature_is_not_trusted_signer.py": {
         "min_tests": 5,
@@ -46,7 +46,7 @@ SECURITY_GATE_MODULES: dict[str, dict[str, object]] = {
     "tests/test_report_v2_vectors.py": {"min_tests": 41, "why": "report / envelope verification"},
     "tests/test_canonical_v2.py": {"min_tests": 25, "why": "report / envelope verification"},
     "tests/test_schema_v2.py": {"min_tests": 17, "why": "report / envelope verification"},
-    "tests/test_schema_validation.py": {"min_tests": 27, "why": "report / envelope verification"},
+    "tests/test_schema_validation.py": {"min_tests": 28, "why": "report / envelope verification"},
     "tests/test_schema_name_validation.py": {
         "min_tests": 26,
         "why": "report / envelope verification",

@@ -89,6 +89,18 @@ def test_bounds_accept_exact_limit_and_refuse_one_more() -> None:
     assert members.value.limit == "max_array_elements"
 
 
+def test_many_small_nested_objects_count_too() -> None:
+    """Only array elements used to be summed, so a body of nested one-member objects passed every limit."""
+    lim = InputLimits(max_array_elements=100, max_total_elements=100, max_depth=16)
+    nested: Any = 0
+    for _ in range(9):
+        nested = {"a": nested}
+    check_input_bounds({str(i): nested for i in range(11)}, lim)  # 1 + 11 x 9 = 100 objects
+    with pytest.raises(InputLimitError) as caught:
+        check_input_bounds({str(i): nested for i in range(12)}, lim)
+    assert caught.value.limit == "max_total_elements"
+
+
 def test_bounds_handle_very_deep_nesting_without_recursion() -> None:
     node: Any = []
     for _ in range(5000):
@@ -498,14 +510,14 @@ def test_uvicorn_options_defaults_and_overrides(monkeypatch: pytest.MonkeyPatch)
     assert opts["timeout_keep_alive"] == 5
     assert opts["limit_concurrency"] == 256
     assert opts["timeout_graceful_shutdown"] == 20
-    assert "http" in opts  # the header-deadline protocol
+    assert "http" in opts  # the protocol with the header deadline and the header size limit
     monkeypatch.setenv("REGAUDIT_FHE_LIMIT_CONCURRENCY", "0")
     monkeypatch.setenv("REGAUDIT_FHE_HEADER_TIMEOUT_S", "0")
     monkeypatch.setenv("REGAUDIT_FHE_TIMEOUT_GRACEFUL_SHUTDOWN_S", "0")
     opts = server.uvicorn_options_from_env()
     assert (
         "limit_concurrency" not in opts
-        and "http" not in opts
+        and "http" in opts  # no deadline, but the header size limit cannot be switched off
         and "timeout_graceful_shutdown" not in opts
     )
     monkeypatch.setenv("REGAUDIT_FHE_TIMEOUT_KEEP_ALIVE_S", "abc")
