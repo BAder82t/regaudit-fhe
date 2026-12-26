@@ -838,3 +838,52 @@ def test_auth_before_body_opt_in_refuses_before_parsing_over_real_sockets(
         "unauth_malformed": 401,
         "authed_malformed": 422,
     }
+
+
+# (8) endless headers ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("deadline", ["60", "0"])
+@pytest.mark.parametrize(
+    "start",
+    [
+        b"GET / HTTP/1.1\r\nX: ",
+        b"GET /",
+        b"GET /healthz HTTP/1.1\r\nHost: t\r\n\r\nGET / HTTP/1.1\r\nX: ",
+        b"POST /v1/verify HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\r\n\r\n1;x=",
+        b"POST /v1/verify HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\r\n\r\n1\r\n{\r\n0\r\nX: ",
+    ],
+    ids=["header", "request-line", "second-request", "chunk-extension", "trailer"],
+)
+def test_an_endless_header_is_cut_off_whatever_the_header_deadline(
+    make_server: Any, deadline: str, start: bytes
+) -> None:
+    """The parser kept the whole header in memory: 60 MiB of it cost more than 3 GB, with no key."""
+    srv = make_server(
+        REGAUDIT_FHE_HEADER_TIMEOUT_S=deadline, REGAUDIT_FHE_TIMEOUT_KEEP_ALIVE_S="60"
+    )
+    closed = False
+    with socket.create_connection(("127.0.0.1", srv.port), timeout=1.5) as s:
+        s.sendall(start)
+        try:
+            for _ in range(48):  # 3 MiB, far more than the socket buffers and the limit
+                s.sendall(b"a" * 65536)
+            while s.recv(1 << 16):
+                pass
+            closed = True
+        except TimeoutError:
+            pass  # still open and still listening
+        except OSError:
+            closed = True
+    assert closed
+    assert _get(srv.port, "/healthz")[0] == 200
+
+
+def test_large_but_legal_headers_and_bodies_are_served_control(make_server: Any) -> None:
+    srv = make_server()
+    wire = _request_bytes(PATH, _padded(900_000))
+    i = wire.index(b"\r\n") + 2
+    wire = wire[:i] + b"X-Large: " + b"a" * 48_000 + b"\r\n" + wire[i:]
+    with socket.create_connection(("127.0.0.1", srv.port), timeout=20) as s:
+        s.sendall(wire)
+        assert _recv_response(s, 20)[0] == 200

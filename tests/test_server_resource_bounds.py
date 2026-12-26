@@ -498,14 +498,14 @@ def test_uvicorn_options_defaults_and_overrides(monkeypatch: pytest.MonkeyPatch)
     assert opts["timeout_keep_alive"] == 5
     assert opts["limit_concurrency"] == 256
     assert opts["timeout_graceful_shutdown"] == 20
-    assert "http" in opts  # the header-deadline protocol
+    assert "http" in opts  # the protocol with the header deadline and the header size limit
     monkeypatch.setenv("REGAUDIT_FHE_LIMIT_CONCURRENCY", "0")
     monkeypatch.setenv("REGAUDIT_FHE_HEADER_TIMEOUT_S", "0")
     monkeypatch.setenv("REGAUDIT_FHE_TIMEOUT_GRACEFUL_SHUTDOWN_S", "0")
     opts = server.uvicorn_options_from_env()
     assert (
         "limit_concurrency" not in opts
-        and "http" not in opts
+        and "http" in opts  # no deadline, but the header size limit cannot be switched off
         and "timeout_graceful_shutdown" not in opts
     )
     monkeypatch.setenv("REGAUDIT_FHE_TIMEOUT_KEEP_ALIVE_S", "abc")
