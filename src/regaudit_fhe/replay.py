@@ -975,6 +975,17 @@ class SqliteReplayCache:
                         raise ReplayStateError(
                             "replay store is full; refusing to evict live entries"
                         )
+                    kept_for_others = self._capacity // 10
+                    if count >= self._capacity - kept_for_others:
+                        # Counted only when the store is nearly full, so the usual record stays cheap.
+                        (own,) = conn.execute(
+                            "SELECT COUNT(*) FROM replay WHERE key_id = ?", (key_id,)
+                        ).fetchone()
+                        if own >= self._capacity - kept_for_others:
+                            conn.execute("ROLLBACK")
+                            raise ReplayStateError(
+                                "this key has used its part of the replay store; the rest is kept for other keys"
+                            )
                     conn.execute(
                         "INSERT INTO replay (key_id, run_id, expires_at) VALUES (?, ?, ?)",
                         (key_id, run_id, expires),
