@@ -56,7 +56,7 @@ All configuration is supplied via environment variables.
 | `REGAUDIT_FHE_REPLAY_MODE`            | `off`         | `off`, `check` (look up only) or `record` (record at verification time). Required, with a persistent cache, outside development. |
 | `REGAUDIT_FHE_TRUSTED_PROXIES`        | (empty)       | IPs/CIDRs allowed to vouch for a forwarded client. Used only by the development self-signed exposure check. |
 | `REGAUDIT_FHE_MAX_ARRAY_ELEMENTS`     | `131072`      | Longest JSON array (and member count of any object) `/v1/audit` accepts. Over it: 413 `INPUT_LIMIT_EXCEEDED`. |
-| `REGAUDIT_FHE_MAX_TOTAL_ELEMENTS`     | `524288`      | Sum of all array lengths in one `/v1/audit` payload.                    |
+| `REGAUDIT_FHE_MAX_TOTAL_ELEMENTS`     | `524288`      | Sum of all array lengths in one `/v1/audit` payload, and separately the number of objects. |
 | `REGAUDIT_FHE_MAX_JSON_DEPTH`         | `4`           | Deepest JSON nesting `/v1/audit` accepts (the deepest valid input is depth 3; minimum setting 3). |
 | `REGAUDIT_FHE_MAX_CONCURRENT_AUDITS`  | `2`           | Audits computed at the same time (dedicated worker threads).            |
 | `REGAUDIT_FHE_MAX_QUEUED_AUDITS`      | `4`           | Audits allowed to wait for a free slot (also the verify queue). Beyond it: 503 at once. |
@@ -67,8 +67,8 @@ All configuration is supplied via environment variables.
 | `REGAUDIT_FHE_BODY_MIN_RATE_GRACE_S`  | `20`          | Seconds a body gets before the minimum rate applies; every byte received adds `1 / REGAUDIT_FHE_BODY_MIN_RATE` seconds (Apache `mod_reqtimeout` `body=20,MinRate=500`). Must be above `0` while a rate is set. |
 | `REGAUDIT_FHE_AUTH_BEFORE_BODY`       | `1`           | `1` authenticates `/v1/audit` callers before the body is read and parsed; `0` keeps the 0.2 order, in which the body is read and parsed first. Any other value is refused at startup (see "Authentication order"). |
 | `REGAUDIT_FHE_VERIFY_MAX_JSON_DEPTH`  | `16`          | Deepest nesting `/v1/verify` accepts (the `{"envelope": ...}` wrapper is depth 1; a genuine envelope is depth 4 or less). Minimum 8. |
-| `REGAUDIT_FHE_VERIFY_MAX_ELEMENTS`    | `65536`       | Longest array / widest object, and total array elements, in a `/v1/verify` body (a genuine envelope has fewer than 20 members per container). Minimum 1024. |
-| `REGAUDIT_FHE_HEADER_TIMEOUT_S`       | `10`          | `serve` only. Close a connection that has not finished its request headers in this time. `0` disables. |
+| `REGAUDIT_FHE_VERIFY_MAX_ELEMENTS`    | `65536`       | Longest array / widest object, total array elements, and number of objects, in a `/v1/verify` body (a genuine envelope has fewer than 20 members per container). Minimum 1024. |
+| `REGAUDIT_FHE_HEADER_TIMEOUT_S`       | `10`          | `serve` only. Close a connection that has not finished its request headers in this time. `0` disables. Request line and headers over 64 KiB always close the connection. |
 | `REGAUDIT_FHE_TIMEOUT_KEEP_ALIVE_S`   | `5`           | `serve` only. Idle keep-alive timeout.                                  |
 | `REGAUDIT_FHE_LIMIT_CONCURRENCY`      | `256`         | `serve` only. uvicorn `--limit-concurrency`: connections/tasks beyond it get an immediate 503. `0` disables. |
 | `REGAUDIT_FHE_TIMEOUT_GRACEFUL_SHUTDOWN_S` | `20`     | `serve` only. Seconds to let in-flight requests finish on shutdown. `0` waits forever. |
@@ -290,7 +290,9 @@ tune them for your deployment.
    **In-flight body bytes.** The body limit applies per request; `REGAUDIT_FHE_MAX_INFLIGHT_BODY_BYTES` (default:
    the larger of 32 MiB and twice the body limit; it must be at least the body limit or the server refuses to
    start) caps the body bytes being read by all requests at once. A request that would pass it is answered
-   `503 SERVER_BUSY` with `"reason": "ingress_budget"` and `Retry-After`. Without it, 64 concurrent 5 MB bodies
+   `503 SERVER_BUSY` with `"reason": "ingress_budget"` and `Retry-After`. One API key holds at most a quarter of it, or one
+   body of the largest size if that is more, and gets `"reason": "ingress_share"` beyond that. Requests whose key is not
+   known share one such part. Without it, 64 concurrent 5 MB bodies
    (body limit raised to 16 MiB) were buffered before any gate could refuse them and the 512 MiB container was
    OOM-killed (`docs/RESOURCE_BOUNDS_MEASUREMENTS.md`). The cap counts bytes of bodies still being received; a
    parsed payload is bounded by the structure limits above.
