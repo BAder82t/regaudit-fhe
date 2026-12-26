@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added
+
+- **The HTTP server can sign with a real key (opt-in).** Set `REGAUDIT_FHE_SIGNING_KEY`, `REGAUDIT_FHE_SIGNING_KEY_ID`,
+  `REGAUDIT_FHE_SIGNING_ISSUER` and `REGAUDIT_FHE_SIGNING_DEPLOYMENT_ID`, or pass any `KeyProvider` as `ServerConfig.signer`, and
+  `/v1/audit/*` returns a `report.v2` that a verifier who enrolled the key can trust. Encrypted keys and a fixed audience are
+  supported. The server refuses to start if the key cannot be used, and never falls back to a throwaway key. Callers need the new
+  `audit:sign` scope as well as `audit:run`; **`admin` does not include it**. Without the settings nothing changes. The server
+  signs whatever an authorised caller sends: see [DEPLOYMENT.md](docs/DEPLOYMENT.md#signing-with-a-real-key).
+
 ### Changed
 
 - **A report names no regulation unless the caller does.** `envelope(...)` and `envelope_v2(...)` used to sign the

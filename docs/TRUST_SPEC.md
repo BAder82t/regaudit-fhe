@@ -45,7 +45,7 @@ claimed exploits.
 | F6 | `VerificationOutcome.valid` means integrity-only without trust material and integrity-plus-issuer with it; the HTTP endpoint means `TRUSTED`. | Two meanings of one boolean. |
 | F7 | `build_app()` is a public function, used by the shipped example, but is not in `__all__` and does not know its bind host. Only the CLI checks the bind. | The loopback guard on `--allow-self-signed` depends on which entry point was chosen. |
 | F8 | CLI `verify` without `--trusted-keys` prints `"valid": true` and exits 0 for a self-signed report. | The CLI and HTTP entry points disagree about what success means. |
-| F9 | `/v1/audit/*` signs with a fresh ephemeral key per call. | Its output can only ever be `SELF_SIGNED_ONLY` (no trust store can register it). Any production deployment needs a long-lived signer or KMS provider. |
+| F9 | `/v1/audit/*` signs with a fresh ephemeral key per call. | Its output can only ever be `SELF_SIGNED_ONLY` (no trust store can register it). Any production deployment needs a long-lived signer or KMS provider: configure one as [DEPLOYMENT.md](DEPLOYMENT.md#signing-with-a-real-key) describes. |
 
 ---
 
@@ -1012,7 +1012,8 @@ not an omission.
 ### C.3 Known gaps carried forward
 
 * `regaudit-fhe audit` and `/v1/audit/*` still emit `report.v1` signed by an
-  ephemeral key; `report.v2` is built through the library API only.
+  ephemeral key unless a signing key is configured (`audit --signing-key`,
+  `REGAUDIT_FHE_SIGNING_KEY`); they then emit `report.v2`.
 * The development self-signed check cannot detect a header-less local reverse
   proxy and refuses Unix sockets under uvicorn (which reports no server address).
 * `BodySizeLimitMiddleware` checks `Content-Length` only; only `/v1/verify`

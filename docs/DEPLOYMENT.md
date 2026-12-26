@@ -8,7 +8,8 @@ its threat model, see [README.md](../README.md), [LICENSING.md](../LICENSING.md)
 > **PRIVACY-BOUNDARY WARNING.** The HTTP server is a thin reference
 > deployment. By itself it is **not a privacy boundary**. The server
 > computes in plaintext. Its `/v1/audit/*` routes call the plaintext
-> functions and sign with an ephemeral key (self-signed `report.v1`). It
+> functions and sign with an ephemeral key (self-signed `report.v1`), unless you
+> [configure a signing key](#signing-with-a-real-key). It
 > does not encrypt, hold a CKKS key or run the encrypted functions, and no
 > encrypted path exists in the server. Anything sent to it is visible to the
 > host. Terminate TLS at the ingress and apply the controls listed below.
@@ -75,14 +76,15 @@ All configuration is supplied via environment variables.
 
 ### Scopes
 
-The server enforces four scopes:
+The server enforces five scopes:
 
 | Scope            | Grants                                            |
 | ---------------- | ------------------------------------------------- |
 | `audit:run`      | `POST /v1/audit/<primitive>`                      |
 | `audit:verify`   | `POST /v1/verify`                                 |
 | `audit:read`     | `GET /v1/schemas`, `GET /v1/schemas/<name>`       |
-| `admin`          | All of the above; full access.                    |
+| `admin`          | All of the above.                                 |
+| `audit:sign`     | With `audit:run`: reports signed with the configured key. **Not part of `admin`.** See [Signing with a real key](#signing-with-a-real-key). |
 
 Encode them in `REGAUDIT_FHE_API_KEYS` per key, e.g.::
 
@@ -103,7 +105,7 @@ Encode them in `REGAUDIT_FHE_API_KEYS` per key, e.g.::
 | GET    | `/version`                        | none          | Library + Python + TenSEAL versions.            |
 | GET    | `/v1/schemas`                     | `audit:read`  | List bundled JSON Schemas.                      |
 | GET    | `/v1/schemas/{name}`              | `audit:read`  | Fetch a specific schema.                        |
-| POST   | `/v1/audit/{primitive}`           | `audit:run`   | Run an audit primitive on the plaintext path; returns a `report.v1` signed with an ephemeral key. Refusals: `413` (body or input limit), `422`, `429` (per-key rate), `503` (`SERVER_BUSY`, with `Retry-After`), `504` (timeout). See "Resource bounds". |
+| POST   | `/v1/audit/{primitive}`           | `audit:run`   | Run an audit primitive on the plaintext path; returns a `report.v1` signed with an ephemeral key, or a `report.v2` when a signing key is configured (then `audit:sign` is needed too). Refusals: `413` (body or input limit), `422`, `429` (per-key rate), `503` (`SERVER_BUSY`, with `Retry-After`; `SIGNER_UNAVAILABLE`), `504` (timeout). See "Resource bounds". |
 | POST   | `/v1/verify`                      | `audit:verify`| Verify a signed envelope against the trust store. Returns 503 if none is configured (unless the development-only self-signed check is enabled, which can never accept a report) or if the replay store is unavailable outside development. |
 
 `/v1/verify` fails closed: with no trust store it returns **503** rather
@@ -112,7 +114,7 @@ than a verdict. Its response keeps `valid`, `primitive`, `issued_at` and
 `INVALID`), `integrity_valid` and `timestamp_status`. `valid` is true only
 when `trust_status` is `TRUSTED`. Note that `/v1/audit/{primitive}` signs
 with an ephemeral issuer key, so envelopes it produces can only ever be
-`SELF_SIGNED_ONLY` until a long-lived signer is wired in.
+`SELF_SIGNED_ONLY` unless a [signing key](#signing-with-a-real-key) is configured.
 
 **Entry points.** `regaudit-fhe serve` is the usual way to run the server and
 `build_app()` is a supported embedding entry point (it is in
@@ -141,6 +143,76 @@ process exits, and, in the unreleased 0.3.0 source only, for a sqlite file that 
 
 Every request gets an `X-Request-Id` (echoed if supplied; generated
 otherwise). Every response carries the same value.
+
+---
+
+## Signing with a real key
+
+By default each `/v1/audit` report is signed with a throwaway key, so no verifier can trust it. With the settings below the
+server signs with a key that verifiers have enrolled, and returns `report.v2`.
+
+> **The server signs whatever an authorised caller sends.** The report shows that this key issued the result. It does not show
+> that the inputs were real. Give the `audit:sign` scope only to systems you would trust with the key itself.
+
+| Variable | Meaning |
+| --- | --- |
+| `REGAUDIT_FHE_SIGNING_KEY` | Private Ed25519 key file (PEM), for example from `regaudit-fhe keygen` |
+| `REGAUDIT_FHE_SIGNING_KEY_ID` | Key ID, as verifiers enrol it |
+| `REGAUDIT_FHE_SIGNING_ISSUER` | Issuer name, as verifiers enrol it |
+| `REGAUDIT_FHE_SIGNING_DEPLOYMENT_ID` | Deployment stated in every report |
+| `REGAUDIT_FHE_SIGNING_KEY_PASSPHRASE_FILE` | File with the passphrase, if the key is encrypted |
+| `REGAUDIT_FHE_SIGNING_AUDIENCE` | Optional. Comma-separated verifier names, put in every report. A `high-assurance` verifier needs its own name here |
+
+The first four go together. The passphrase is read from a file only, because other tools can often read a server's environment.
+
+**Permission.** With a key configured, `/v1/audit/*` needs both `audit:run` and `audit:sign`. A caller without both gets `403`,
+never a throwaway report. **`admin` does not include `audit:sign`**: grant it by name.
+
+**The server refuses to start** if a setting is missing, the key or passphrase cannot be used, `REGAUDIT_FHE_DEV_MODE=1` is set, or
+no API key has both scopes. It never falls back to a throwaway key. Both files must be regular files that belong to the server's
+account, with one name and mode `0600` or stricter. No other account may be able to change a folder on the way to them. On
+macOS an ACL that lets another account read them is refused too. A Kubernetes Secret volume or `emptyDir` with its default modes
+does not meet these rules. This has not been tried in a real cluster. Use a KMS there.
+
+**KMS or HSM.** Embed the server and pass a provider. The private key then never enters the server process:
+
+```python
+import dataclasses
+
+from regaudit_fhe.reports import CallableKeyProvider
+from regaudit_fhe.server import build_app, load_config_from_env
+
+config = dataclasses.replace(
+    load_config_from_env(),
+    signer=CallableKeyProvider(
+        issuer="acme-health", key_id="srv-2027", public_pem=PUBLIC_PEM, sign_callable=kms_sign
+    ),
+    signing_deployment_id="prod",
+    signing_audience=("regulator-x",),
+    signing_timeout_s=10.0,
+)
+app = build_app(config=config)
+```
+
+At startup the provider signs one fixed message that fits no report. Every signature is checked before a report is returned. If the
+provider fails, or takes longer than `signing_timeout_s`, the caller gets `503` with code `SIGNER_UNAVAILABLE` and no report.
+Give `sign_callable` its own network timeout. A call that never returns keeps its slot. After `max_concurrent_audits` such calls,
+every audit gets `503` until the server restarts.
+
+**What the report contains.** The issuer, key ID, deployment and audience come from these settings. The run ID and time come
+from the server. The caller can set none of them. `input_commitments` holds a SHA-256 digest of each named input. **The
+digests have no salt, so someone who can guess a small or simple input can check the guess.** Treat a report about
+sensitive data with that in mind.
+
+**Log.** Each signed report writes a `report_signed` line with the caller's `key_id`, `primitive`, `signing_key_id`,
+`audit_run_id` and `envelope_digest`. `request_gone` is `true` if the request had already
+timed out, so nobody received that report. `false` does not prove delivery. A failed signature writes a `signer_unavailable` line with a
+`reason`, also when the caller had already received a `504`.
+
+**Enrolment, rotation and compromise.** Use the key for this server only. Enrol it at each verifier with `trust add --primitive`,
+naming only the primitives this server runs. To rotate, enrol the new key, restart the server with it, then retire the old key
+at the verifiers. Someone who controls the host can sign with the key, also through a KMS, until verifiers mark the key as compromised
+with `trust revoke`.
 
 ---
 
@@ -516,6 +588,8 @@ Under `confidential`, `high-assurance` or `secure-v1` the trust store must be an
       (timeouts), and any unauthenticated traffic to `/v1/...`.
 - [ ] Run `regaudit-fhe schema --list` and `regaudit-fhe verify` end-
       to-end against a synthetic envelope after every deploy.
+- [ ] If the server signs with a real key: `audit:sign` granted only where needed, one key for this server only, and an alert on
+      `signer_unavailable` and on unexpected `report_signed` lines.
 - [ ] Quarterly tabletop: rehearse key compromise + rotation.
 
 ---
@@ -524,11 +598,12 @@ Under `confidential`, `high-assurance` or `secure-v1` the trust store must be an
 
 - Encrypt the network payload itself — that is your TLS terminator's
   job.
-- Authenticate the issuer for you. The server signs `report.v1` with a
-  throwaway key it generates for each request and takes no key to sign with.
-  Its output verifies at most as `SELF_SIGNED_ONLY`. To issue a report a
-  verifier can trust, sign with `envelope_v2` and a key the verifier has
-  enrolled.
+- Issue reports a verifier can trust, unless you
+  [configure a signing key](#signing-with-a-real-key) and the verifier has
+  enrolled it. Without one it signs `report.v1` with a throwaway key for each
+  request, which verifies at most as `SELF_SIGNED_ONLY`.
+- Check that the inputs are real. It signs what it computes from whatever an
+  authorised caller sends.
 - Encrypt or hold a CKKS key. The server has no encrypted path. If you use
   the library's encrypted functions elsewhere, that key is your own
   responsibility and is outside this server.
