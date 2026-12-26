@@ -93,7 +93,10 @@ def read_private_file(
             raise OSError(f"{path!r} is not a regular file or a pipe")
         mode = stat.S_IMODE(info.st_mode)
         if os.name == "posix" and mode & 0o077:
-            raise OSError(f"permissions {mode:04o} are too open; run: chmod 600 {path}")
+            raise OSError(
+                f"permissions {mode:04o} are too open; run: chmod 600 {path}. If another account could have read "
+                "the key, make a new one"
+            )
         if private_storage:
             problem = file_problem(info) or secret_acl_problem("the file", fd)
             if problem is not None:

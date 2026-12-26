@@ -14,11 +14,14 @@ import contextlib
 import os
 import stat
 import tempfile
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
 NEW_STORE_MODE = 0o600
 _MAX_REPOINTED = 20
+# An edit takes well under a second. Another account that can read the directory can hold the lock for as long as it likes.
+LOCK_WAIT_S = 30.0
 
 
 class StoreLockError(OSError):
@@ -31,6 +34,23 @@ class DurabilityNotConfirmed(OSError):
     Only raised after ``os.replace`` succeeded (or while re-syncing a store that is already in place). The old content is
     gone from the path; a power loss before the next successful sync could bring it back.
     """
+
+
+def _take_lock(fd: int, deadline: float, directory: str) -> None:
+    import fcntl
+
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError as exc:
+            if time.monotonic() >= deadline:
+                raise StoreLockError(
+                    f"another program has held the lock on {directory!r} for {LOCK_WAIT_S:g} seconds, so nothing was "
+                    "changed. If no other edit is running, another account may hold it: keep the store in a directory "
+                    "that only you can open (chmod 700)"
+                ) from exc
+            time.sleep(0.05)
 
 
 @contextlib.contextmanager
@@ -46,11 +66,12 @@ def store_lock(path: str | Path) -> Iterator[str]:
     Errors from the body are not wrapped.
     """
     try:
-        import fcntl
+        import fcntl  # noqa: F401 - only whether it exists
     except ImportError as exc:
         raise StoreLockError(
             "this platform has no flock; the trust store cannot be edited safely here"
         ) from exc
+    deadline = time.monotonic() + LOCK_WAIT_S
     for _ in range(_MAX_REPOINTED):
         real = os.path.realpath(path)
         try:
@@ -62,10 +83,12 @@ def store_lock(path: str | Path) -> Iterator[str]:
             raise StoreLockError(str(exc)) from exc
         try:
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX)
+                _take_lock(fd, deadline, os.path.dirname(real))
                 same = os.path.realpath(path) == real and os.path.samestat(
                     os.stat(os.path.dirname(real)), os.fstat(fd)
                 )
+            except StoreLockError:
+                raise
             except OSError as exc:
                 raise StoreLockError(str(exc)) from exc
             if same:

@@ -21,6 +21,7 @@ import hashlib
 import json
 import math
 import os
+import stat
 import sys
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
@@ -53,6 +54,7 @@ from ._signing_key import (
     open_private_key,
 )
 from ._signing_key import read_private_file as _read_private_file
+from ._storage_policy import acl_problem, file_problem, platform_problem, resolve_file
 from ._store_write import (
     DurabilityNotConfirmed,
     StoreLockError,
@@ -752,18 +754,19 @@ def _cmd_trust_migrate(args: argparse.Namespace) -> int:
             return 2
         issuers[key_id] = issuer
     try:
-        print(
-            json.dumps(
-                migrate_store_file(
-                    args.source,
-                    args.target,
-                    issuers,
-                    now=datetime.now(timezone.utc),
-                    dry_run=args.dry_run,
-                ),
-                indent=2,
-            )
+        done = migrate_store_file(
+            args.source,
+            args.target,
+            issuers,
+            now=datetime.now(timezone.utc),
+            dry_run=args.dry_run,
         )
+        print(json.dumps(done, indent=2))
+        if done["source_storage_problem"] is not None:
+            sys.stderr.write(
+                f"warning: another account could have changed the source: {done['source_storage_problem']}. The new store "
+                "does not show that. Compare every fingerprint above with its issuer before you use it.\n"
+            )
     except MigrationRefused as exc:
         sys.stderr.write(f"refused, nothing written: {exc}\n")
         return 2
@@ -905,6 +908,29 @@ def _positive_seconds(text: str) -> float:
     return value
 
 
+def _read_policy(path: str, *, strict: bool) -> tuple[bytes, str | None]:
+    """The policy, and why another account could change it, if it could. A strict profile refuses that."""
+    problem, target = platform_problem(), path
+    if problem is None:
+        problem, target = resolve_file(path)
+    if problem is not None:
+        if strict:
+            raise OSError(problem)
+        return _read_report(path), problem
+    fd = os.open(target, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0))
+    with os.fdopen(fd, "rb") as handle:
+        info = os.fstat(fd)
+        problem = file_problem(info, owners=(os.geteuid(), 0)) or acl_problem("the file", fd=fd)
+        if problem is not None and strict:
+            raise OSError(problem)
+        if problem is not None and not stat.S_ISREG(info.st_mode):
+            return _read_report(path), problem
+        body = handle.read(MAX_INPUT_BYTES + 1)
+    if len(body) > MAX_INPUT_BYTES:
+        raise OSError(f"it exceeds the {MAX_INPUT_BYTES}-byte limit")
+    return body, problem
+
+
 def _read_report(path: str) -> bytes:
     size = Path(path).stat().st_size
     if size > MAX_INPUT_BYTES:
@@ -1009,6 +1035,21 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     profile_explicit = args.profile is not None
     if args.profile is None:
         args.profile = "development"
+    unread = [
+        flag
+        for flag, value in (
+            ("--revocation-pins", args.revocation_pins),
+            ("--revocation-state", args.revocation_state),
+            ("--revocation-evidence-age-seconds", args.revocation_evidence_age_seconds),
+        )
+        if value is not None
+    ]
+    if unread and args.revocation_mode == "off":
+        sys.stderr.write(
+            f"{', '.join(unread)} was given but --revocation-mode is 'off', so revocation would not be checked. Set "
+            "--revocation-mode, or remove the option.\n"
+        )
+        return 2
     replay_mode_explicit = args.replay_mode is not None
     if args.replay_mode is None:
         args.replay_mode = "off"
@@ -1211,7 +1252,7 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
         sys.stderr.write(f"malformed report: {exc}\n")
         return 2
     try:
-        policy_bytes = _read_report(args.policy)
+        policy_bytes, exposed = _read_policy(args.policy, strict=strict)
     except OSError as exc:
         sys.stderr.write(f"cannot read {args.policy!r}: {exc}\n")
         return 2
@@ -1220,6 +1261,8 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
     except PolicyFormatError as exc:
         sys.stderr.write(f"--policy: {exc}\n")
         return 2
+    if exposed is not None:  # only a development policy gets here
+        sys.stderr.write(f"warning: another account could change --policy: {exposed}\n")
     try:
         trust_store = TrustStore.from_json(args.trusted_keys.strip(), private_storage=strict)
     except TrustStoreError as exc:
