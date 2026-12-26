@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -16,7 +17,10 @@ from regaudit_fhe.evidence_policy import (
     evaluate_evidence,
     parse_policy,
 )
+from regaudit_fhe.replay import InMemoryReplayCache
+from regaudit_fhe.report_v2 import parse_envelope_strict
 from regaudit_fhe.trust import TrustStore
+from regaudit_fhe.verification import VerificationPolicy
 
 ISSUED = datetime(2026, 10, 1, 12, 0, 0, tzinfo=timezone.utc)
 NOW = ISSUED + timedelta(days=10)
@@ -366,3 +370,37 @@ def test_policy_parses_from_text():
 def test_policy_must_be_an_evidence_policy_object():
     with pytest.raises(TypeError):
         evaluate_evidence("{}", _store(_signer()), {"policy_version": 1}, now=NOW)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("record", [False, True])
+def test_a_report_object_that_reads_differently_each_time_is_judged_on_what_was_verified(
+    tmp_path, record
+):
+    signer = _signer()
+    genuine = parse_envelope_strict(_report(signer, value=0.10))
+
+    class Shifting(type(genuine)):
+        reads = 0
+
+        def to_dict(self):
+            Shifting.reads += 1
+            out = super().to_dict()
+            if Shifting.reads > 1:  # verified as signed, then judged on a value nobody signed
+                out["result"]["claims"][0]["value"] = 0.99
+            return out
+
+    shifting = Shifting(**{f.name: getattr(genuine, f.name) for f in dataclasses.fields(genuine)})
+    store = _store(signer)
+    policy = None
+    if record:
+        policy = VerificationPolicy(
+            trust_store=store,
+            now=lambda: NOW,
+            max_age=timedelta(days=365),
+            replay_mode="record",
+            replay_cache=InMemoryReplayCache(),
+        )
+    decision = evaluate_evidence(shifting, store, _policy(), verification_policy=policy, now=NOW)
+    assert not decision.accepted
+    assert decision.reasons == ("RULE_0_THRESHOLD_NOT_MET",)
+    assert Shifting.reads == 1

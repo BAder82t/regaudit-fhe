@@ -29,6 +29,7 @@ from ._time import parse_rfc3339
 from .ai_run import CLAIM_KINDS, PRIMITIVE
 from .canonical import CanonicalError, loads_strict
 from .report_v2 import AuditEnvelopeV2, EnvelopeFormatError, parse_envelope_strict
+from .reports import AuditEnvelope
 from .trust import TrustStore
 from .trusted import TrustedVerification, verify_trusted
 from .verification import VerificationPolicy
@@ -228,8 +229,8 @@ def evaluate_evidence(
     verification refuses it as a replay and the decision is ``NOT_TRUSTED``, so the report is accepted once. A
     report already recorded gives ``NOT_TRUSTED`` before ``policy`` runs; ``decision.verification`` says that the
     cause was ``REPLAY_DETECTED``. With ``replay_mode="check"`` nothing is recorded, and with replay checking off
-    (the default) the same report can be evaluated any number of times. In record mode the report is read twice:
-    pass bytes, text or an envelope, or a mapping that does not change during the call.
+    (the default) the same report can be evaluated any number of times. The report is read once: both
+    verifications and ``policy`` use the same parsed object.
 
     Time: ``now`` is used only for the policy's own checks (maximum age and future date). Verification uses the
     clock of ``verification_policy``, which is the real clock by default. To evaluate at a fixed time, set both.
@@ -242,13 +243,18 @@ def evaluate_evidence(
         if record and verification_policy is not None
         else verification_policy
     )
-    verdict = verify_trusted(report, trust_store, policy=first)
-    if not verdict.trusted:
-        return PolicyDecision(False, ("NOT_TRUSTED",), verdict)
+    # Parse once. Both verifications and the policy then read the same object, so a report that reads differently
+    # each time (an object whose to_dict changes) cannot be verified as one statement and judged as another.
     try:
-        source = report.to_dict() if isinstance(report, AuditEnvelopeV2) else report
+        source = report.to_dict() if isinstance(report, AuditEnvelope | AuditEnvelopeV2) else report
         env = parse_envelope_strict(source)
     except (EnvelopeFormatError, CanonicalError, json.JSONDecodeError):
+        # Refused whatever this says; it runs for the reason it gives. ``first`` never records.
+        return PolicyDecision(
+            False, ("NOT_TRUSTED",), verify_trusted(report, trust_store, policy=first)
+        )
+    verdict = verify_trusted(env, trust_store, policy=first)
+    if not verdict.trusted:
         return PolicyDecision(False, ("NOT_TRUSTED",), verdict)
     if not isinstance(env, AuditEnvelopeV2) or env.primitive != PRIMITIVE:
         return PolicyDecision(False, ("WRONG_PRIMITIVE",), verdict)
@@ -280,7 +286,7 @@ def evaluate_evidence(
     if record:
         # Only now is the report used up. This is the same verification as above, in record mode, so every check
         # runs again at the time of recording and the record itself is atomic in the replay store.
-        verdict = verify_trusted(report, trust_store, policy=verification_policy)
+        verdict = verify_trusted(env, trust_store, policy=verification_policy)
         if not verdict.trusted:
             return PolicyDecision(False, ("NOT_TRUSTED",), verdict)
     return PolicyDecision(True, (), verdict)
