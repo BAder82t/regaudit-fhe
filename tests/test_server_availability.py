@@ -185,14 +185,24 @@ def test_a_stalled_body_is_answered_408_and_frees_the_budget_for_the_next_reques
                 max_inflight_body_bytes=65536,
                 request_timeout_s=30.0,
                 body_idle_timeout_s=0.4,
+                dev_mode=False,
+                api_keys={k: frozenset({"admin"}) for k in ("k-0", "k-1", "k-2")},
             )
         )
         b = budgets[-1]
-        stall = [asyncio.ensure_future(_call(app, AUDIT, _stalled(b"x" * 32000))) for _ in range(2)]
+
+        def key(n: int) -> list[tuple[bytes, bytes]]:
+            return [(b"authorization", b"Bearer k-%d" % n)]
+
+        # Two callers, because one alone cannot use up the budget.
+        stall = [
+            asyncio.ensure_future(_call(app, AUDIT, _stalled(b"x" * 32000), key(n)))
+            for n in range(2)
+        ]
         await asyncio.sleep(0.1)
         assert b.held == 64000
         # Before the deadline the budget is exhausted: a legal request is refused.
-        assert (await _call(app, AUDIT, _whole(_padded(20000))))[0] == 503
+        assert (await _call(app, AUDIT, _whole(_padded(20000)), key(2)))[0] == 503
         results = await asyncio.gather(*stall)
         assert [r[0] for r in results] == [408, 408]
         body = json.loads(results[0][1])
@@ -200,7 +210,7 @@ def test_a_stalled_body_is_answered_408_and_frees_the_budget_for_the_next_reques
         assert results[0][2] < 5.0  # long before the 30 s request timeout
         assert b.held == 0
         # Positive control: a legal request is served again.
-        assert (await _call(app, AUDIT, _whole(GOOD_BODY)))[0] == 200
+        assert (await _call(app, AUDIT, _whole(GOOD_BODY), key(2)))[0] == 200
 
     asyncio.run(go())
 
@@ -915,6 +925,10 @@ def test_a_verify_that_times_out_before_submission_records_nothing_and_the_retry
 VERIFY = "/v1/verify"
 
 
+def _key(name: str) -> list[tuple[bytes, bytes]]:
+    return [(b"authorization", b"Bearer " + name.encode())]
+
+
 @pytest.mark.parametrize("path", [AUDIT, VERIFY])
 def test_bodies_are_parsed_off_the_event_loop(monkeypatch: pytest.MonkeyPatch, path: str) -> None:
     seen: list[bool] = []
@@ -933,3 +947,93 @@ def test_bodies_are_parsed_off_the_event_loop(monkeypatch: pytest.MonkeyPatch, p
 
     asyncio.run(go())
     assert seen == [False]
+
+
+@pytest.mark.parametrize("path", [AUDIT, VERIFY])
+@pytest.mark.parametrize("auth_first", [True, False])
+def test_one_key_cannot_hold_the_whole_body_budget(path: str, auth_first: bool) -> None:
+    keys = {k: frozenset({"admin"}) for k in ("greedy", "other")}
+    pem = Signer.generate(issuer="a", key_id="k").public_key_pem()
+
+    async def go() -> None:
+        app = build_app(
+            config=_cfg(
+                dev_mode=False,
+                api_keys=keys,
+                max_body_bytes=10_000,
+                max_inflight_body_bytes=40_000,
+                auth_before_body=auth_first,
+                trust_store=TrustStore.from_dict(
+                    {"entries": {"k": {"issuer": "a", "public_key_pem": pem, "status": "active"}}}
+                ),
+            )
+        )
+        held = [
+            asyncio.ensure_future(_call(app, path, _stalled(b" " * 4_990), _key("greedy")))
+            for _ in range(8)
+        ]
+        for _ in range(200):  # until the refusals are in: a busy machine needs longer
+            await asyncio.sleep(0.05)
+            if sum(t.done() for t in held) >= 6:
+                break
+        refused = [t.result() for t in held if t.done()]
+        assert len(refused) == 6
+        for status, body, _ in refused:
+            assert status == 503 and json.loads(body)["reason"] == "ingress_share"
+        # Everybody else is served.
+        body = GOOD_BODY + b" " * 5_000
+        assert (await _call(app, AUDIT, _whole(body), _key("other")))[0] == 200
+        for t in held:
+            t.cancel()
+        await asyncio.gather(*held, return_exceptions=True)
+        # The share is given back.
+        assert (await _call(app, AUDIT, _whole(body), _key("greedy")))[0] == 200
+
+    asyncio.run(go())
+
+
+def test_strangers_share_one_share_when_the_body_is_read_first() -> None:
+    async def go() -> None:
+        app = build_app(
+            config=_cfg(
+                dev_mode=False,
+                api_keys={"other": frozenset({"admin"})},
+                max_body_bytes=10_000,
+                max_inflight_body_bytes=40_000,
+                auth_before_body=False,
+            )
+        )
+        held = [
+            asyncio.ensure_future(_call(app, AUDIT, _stalled(b" " * 9_990), _key(f"unknown-{n}")))
+            for n in range(6)
+        ]
+        for _ in range(200):
+            await asyncio.sleep(0.05)
+            if sum(not t.done() for t in held) <= 1:
+                break
+        assert sum(not t.done() for t in held) == 1
+        assert (await _call(app, AUDIT, _whole(GOOD_BODY), _key("other")))[0] == 200
+        for t in held:
+            t.cancel()
+        await asyncio.gather(*held, return_exceptions=True)
+
+    asyncio.run(go())
+
+
+def test_the_rate_limit_applies_before_the_body_is_read() -> None:
+    pulled = 0
+
+    async def counting() -> dict[str, Any]:
+        nonlocal pulled
+        pulled += 1
+        return {"type": "http.request", "body": GOOD_BODY, "more_body": False}
+
+    async def go() -> None:
+        app = build_app(config=_cfg(rate_limit_per_min=4))
+        for _ in range(3):  # each request counts once
+            assert (await _call(app, AUDIT, _whole(GOOD_BODY)))[0] == 200
+        await _call(app, AUDIT, _whole(GOOD_BODY))
+        assert (await _call(app, AUDIT, counting))[0] == 429
+        assert pulled == 0
+
+    asyncio.run(go())

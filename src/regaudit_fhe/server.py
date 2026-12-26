@@ -125,6 +125,7 @@ from . import __version__ as LIB_VERSION
 from . import claim_labels
 from ._limits import (
     AdmissionGate,
+    CallerShares,
     GateRefused,
     IngressBudget,
     InputLimitError,
@@ -1173,6 +1174,8 @@ async def _read_body(
     *,
     min_rate_bps: int = 0,
     min_rate_grace_s: float = 0.0,
+    shares: CallerShares | None = None,
+    caller_id: str = "",
 ) -> bytes:
     """Read the request body (chunked bodies included) within the per-request and the shared byte budget.
 
@@ -1181,11 +1184,12 @@ async def _read_body(
     once. It bounds the time a *stalled* client can hold the shared budget. ``min_rate_bps > 0`` is a minimum
     transfer rate: the body has ``min_rate_grace_s`` seconds, every byte received adds ``1 / min_rate_bps``
     seconds, and a body that falls behind that deadline gets a 408 (``BODY_TOO_SLOW``), so a client that
-    trickles bytes cannot hold its share until the request timeout. The budget is released on every exit path
-    (success, refusal, deadline, client disconnect, cancellation).
+    trickles bytes cannot hold its share until the request timeout. ``shares`` caps what ``caller_id`` holds of
+    the budget. Both are released on every exit path (success, refusal, deadline, client disconnect, cancellation).
     """
     received = bytearray()
     charged = 0
+    shared = 0
     stream = request.stream().__aiter__()
     loop = asyncio.get_running_loop()
     rate_deadline = loop.time() + min_rate_grace_s if min_rate_bps > 0 else None
@@ -1239,11 +1243,24 @@ async def _read_body(
                     reason="ingress_budget",
                 )
             charged += len(chunk)
+            if shares is not None:
+                if not shares.charge(caller_id, len(chunk)):
+                    raise _Refusal(
+                        503,
+                        "SERVER_BUSY",
+                        "this caller has too many request bytes in flight; retry later",
+                        headers={"Retry-After": RETRY_AFTER_BUSY_S},
+                        operation=operation,
+                        reason="ingress_share",
+                    )
+                shared += len(chunk)
             if rate_deadline is not None:
                 rate_deadline += len(chunk) / min_rate_bps
         return bytes(received)
     finally:
         budget.release(charged)
+        if shares is not None:
+            shares.release(caller_id, shared)
         aclose = getattr(stream, "aclose", None)
         if aclose is not None:
             with contextlib.suppress(Exception):
@@ -1270,6 +1287,8 @@ def _strict_body_dependency(
     *,
     min_rate_bps: int = 0,
     min_rate_grace_s: float = 0.0,
+    shares: CallerShares | None = None,
+    identify: Callable[[Request], str] | None = None,
 ) -> Callable[..., Any]:
     """Body dependency parsed under the strict policy of /v1/verify.
 
@@ -1277,7 +1296,7 @@ def _strict_body_dependency(
     the lenient parser, so the signed report could describe other data than the caller sent.
     """
 
-    async def dependency(request: Request) -> dict[str, Any]:
+    async def dependency(request: Request, caller_id: str = "") -> dict[str, Any]:
         raw = await _read_body(
             request,
             max_bytes,
@@ -1286,18 +1305,22 @@ def _strict_body_dependency(
             idle_s,
             min_rate_bps=min_rate_bps,
             min_rate_grace_s=min_rate_grace_s,
+            shares=shares,
+            caller_id=caller_id,
         )
         return await run_in_threadpool(_parse_strict_json_object, raw, max_bytes)
 
     if after is None:
-        return dependency
 
-    # ``after`` (the authentication dependency) is resolved first, so the body is neither read nor parsed
+        async def identified(request: Request) -> dict[str, Any]:
+            return await dependency(request, "" if identify is None else identify(request))
+
+        return identified
+
+    # ``after`` (authentication, then the rate limit) is resolved first, so the body is neither read nor parsed
     # for a caller that is refused. The result is cached per request, so it runs once.
-    async def authenticated_first(
-        request: Request, _caller: Any = Depends(after)
-    ) -> dict[str, Any]:
-        return await dependency(request)
+    async def authenticated_first(request: Request, caller: Any = Depends(after)) -> dict[str, Any]:
+        return await dependency(request, caller.key_id)
 
     return authenticated_first
 
@@ -1438,6 +1461,8 @@ def build_app(
     if inflight < config.max_body_bytes:
         raise PolicyError("max_inflight_body_bytes must be at least max_body_bytes")
     ingress_budget = IngressBudget(inflight)
+    # One caller holds at most a quarter of it, but always enough for one body of the largest size.
+    ingress_shares = CallerShares(max(config.max_body_bytes, inflight // 4))
     verify_limits = InputLimits(
         max_array_elements=config.verify_max_elements,
         max_total_elements=config.verify_max_elements,
@@ -1486,6 +1511,18 @@ def build_app(
                 detail="rate limit exceeded",
                 headers={"Retry-After": "60"},
             )
+
+    def admitted_run(caller: Caller = Depends(run_auth)) -> Caller:
+        """Authenticated and within the rate limit, both before the body is read."""
+        rate_limit_or_raise(caller)
+        return caller
+
+    def share_name(request: Request) -> str:
+        """Whose share a body counts against when it is read before authentication: all strangers have one."""
+        try:
+            return auth_dep(request).key_id
+        except HTTPException:
+            return "unauthenticated"
 
     # ----- Probes (no auth) ------------------------------------------------
 
@@ -1570,22 +1607,23 @@ def build_app(
     )
     async def audit(
         primitive: str,
-        # With ``auth_before_body`` (the default) this dependency authenticates the caller before it reads
-        # the body. With it off, the body is read (and size-limited) before authentication, as in 0.2.
+        # With ``auth_before_body`` (the default) this dependency authenticates the caller and applies the rate
+        # limit before it reads the body. With it off, the body is read (and size-limited) before authentication, as in 0.2.
         payload: dict[str, Any] = Depends(
             _strict_body_dependency(
                 config.max_body_bytes,
                 ingress_budget,
                 "audit",
                 config.body_idle_timeout_s,
-                run_auth if config.auth_before_body else None,
+                admitted_run if config.auth_before_body else None,
                 min_rate_bps=config.body_min_rate_bps,
                 min_rate_grace_s=config.body_min_rate_grace_s,
+                shares=ingress_shares,
+                identify=share_name,
             )
         ),
-        caller: Caller = Depends(run_auth),
+        caller: Caller = Depends(admitted_run),
     ) -> dict[str, Any]:
-        rate_limit_or_raise(caller)
         if primitive not in SCHEMAS:
             raise HTTPException(404, f"unknown primitive {primitive!r}")
         # Refuse inputs that would make schema validation and the primitive expensive, before any of it runs.
@@ -1719,6 +1757,8 @@ def build_app(
             config.body_idle_timeout_s,
             min_rate_bps=config.body_min_rate_bps,
             min_rate_grace_s=config.body_min_rate_grace_s,
+            shares=ingress_shares,
+            caller_id=caller.key_id,
         )
 
         def parse_and_verify() -> tuple[Any, Any]:
