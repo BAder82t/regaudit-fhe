@@ -1,9 +1,10 @@
 # Server resource limits and parameter-set pin in 0.2.1 and earlier
 
-Published December 2026.
+Published December 2026. Corrected on 2026-12-27: problem 1 also affects the 0.0.x versions.
 
-**Affected:** `regaudit-fhe` 0.1.0, 0.1.1, 0.2.0 and 0.2.1. **Fixed in:** 0.2.2.
-0.0.1 was not tested. The 0.3.0 release candidates up to candidate 4 are also affected; they were never released.
+**Affected:** every version of `regaudit-fhe` before 0.2.2. **Fixed in:** 0.2.2.
+Problem 1 affects all of them; of the 0.0.x versions, 0.0.1 and 0.0.8 were tested. Problems 2 to 5
+were not tested in 0.0.x. The 0.3.0 release candidates up to candidate 4 are also affected; they were never released.
 
 **What to do:** upgrade to 0.2.2. Upgrade first if other machines can reach your HTTP server, or if your trust store pins a
 parameter set.
@@ -24,7 +25,8 @@ programs on the same machine can reach it. You are not exposed to problem 5 if y
 ## Details
 
 **1. Endless request header.** The server kept reading a request header of any length into memory. One connection that sent 60 MiB in a few
-seconds took 2.7 to 3.3 GB of memory. That can stop a server with a memory limit. 0.2.2 closes the connection after 64 KiB.
+seconds took 2.7 to 3.3 GB of memory. In 0.0.1 and 0.0.8, 20 MiB took about 0.9 GB. That can stop a
+server with a memory limit. 0.2.2 closes the connection after 64 KiB.
 
 **2. Uploads that use the whole body budget.** All requests share one limit for body bytes in transit (`REGAUDIT_FHE_MAX_INFLIGHT_BODY_BYTES`). One
 client could hold 32 unfinished uploads, and every other caller got `503` until they ended. On `/v1/audit` this worked without a valid key,
