@@ -51,10 +51,12 @@ import hashlib
 import json
 import math
 import os
+import random
 import sqlite3
 import stat
 import tempfile
 import threading
+import time
 from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -323,6 +325,41 @@ if hasattr(os, "register_at_fork"):
     )
 
 
+_LOCK_WAIT_S = 5.0
+
+
+class _Connection(sqlite3.Connection):
+    """Waits up to ``_LOCK_WAIT_S`` for another process, asking for the lock every few milliseconds.
+
+    sqlite's own wait soon asks only every 100 ms. If another process records without a pause, the lock is free only for
+    moments between two records, and a waiting process could miss all of them and be refused.
+
+    Only a statement outside a transaction is repeated, so nothing has been written yet. Inside a transaction sqlite
+    waits by itself, as before: then this process holds the write lock and nobody can get in before it.
+    """
+
+    def execute(self, sql: str, parameters: Any = (), /) -> sqlite3.Cursor:
+        if self.in_transaction:
+            return super().execute(sql, parameters)
+        give_up = time.monotonic() + _LOCK_WAIT_S
+        while True:
+            try:
+                cursor = super().execute(sql, parameters)
+            except sqlite3.OperationalError as exc:
+                # The text for SQLITE_BUSY. Python 3.10 has no error code on the exception.
+                if str(exc) != "database is locked" or time.monotonic() >= give_up:
+                    raise
+            else:
+                if sql.startswith("BEGIN"):
+                    super().execute(f"PRAGMA busy_timeout = {int(_LOCK_WAIT_S * 1000)}")
+                return cursor
+            time.sleep(random.uniform(0.001, 0.005))  # noqa: S311  # nosec B311 - spreads the waiters
+
+
+def _open(target: str, *, uri: bool = False) -> sqlite3.Connection:
+    return sqlite3.connect(target, timeout=0.0, isolation_level=None, uri=uri, factory=_Connection)
+
+
 @_alone
 def replay_file_status(path: str | Path) -> dict[str, Any]:
     """Read-only description of a replay file, for operators. Writes nothing."""
@@ -330,9 +367,7 @@ def replay_file_status(path: str | Path) -> dict[str, Any]:
     if not target.is_file():
         raise ReplayStateError(f"{str(path)!r} is not a file")
     try:
-        conn = sqlite3.connect(
-            f"{target.resolve().as_uri()}?mode=ro", timeout=5.0, isolation_level=None, uri=True
-        )
+        conn = _open(f"{target.resolve().as_uri()}?mode=ro", uri=True)
         try:
             conn.execute("PRAGMA trusted_schema = OFF")
             state = _classify(conn)
@@ -405,7 +440,7 @@ def _row_digest(digest: Any, row: tuple[str, str, float]) -> None:
 def _build_destination(
     tmp: str, source: sqlite3.Connection, meta: tuple[Any, ...]
 ) -> tuple[int, float | None, str]:
-    conn = sqlite3.connect(tmp, timeout=5.0, isolation_level=None)
+    conn = _open(tmp)
     digest = hashlib.sha256()
     count = 0
     latest: float | None = None
@@ -435,9 +470,7 @@ def _build_destination(
 
 def _verify_destination(path: str, count: int, row_digest: str, meta: tuple[Any, ...]) -> None:
     """The file that will serve is read back: its objects, its policy record and every row."""
-    conn = sqlite3.connect(
-        f"{Path(path).resolve().as_uri()}?mode=ro", timeout=5.0, isolation_level=None, uri=True
-    )
+    conn = _open(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True)
     try:
         conn.execute("PRAGMA trusted_schema = OFF")
         if _classify(conn) != _CURRENT:
@@ -561,7 +594,7 @@ def migrate_replay_file(
                 raise ReplayMigrationRefused(f"{problem}: check the file first")
         info = _check_source_file(real)
         keep = real + ".pre-migration"
-        conn = sqlite3.connect(real, timeout=5.0, isolation_level=None)
+        conn = _open(real)
         try:
             conn.execute("PRAGMA trusted_schema = OFF")
             # Held to the swap, so no writer can get in. Only SELECTs run on this connection.
@@ -783,7 +816,7 @@ class SqliteReplayCache:
             identity = self._require_safe_storage()
             assert self._absolute is not None
             target = f"{Path(self._absolute).as_uri()}?nofollow=1"
-            conn = sqlite3.connect(target, timeout=5.0, isolation_level=None, uri=True)
+            conn = _open(target, uri=True)
             try:
                 after = os.lstat(self._absolute)
             except OSError as exc:
@@ -795,7 +828,7 @@ class SqliteReplayCache:
                     f"replay store {self._path!r} refused: the file was replaced while it was opened"
                 )
         else:
-            conn = sqlite3.connect(self._path, timeout=5.0, isolation_level=None)
+            conn = _open(self._path)
         conn.execute("PRAGMA trusted_schema = OFF")
         return conn
 

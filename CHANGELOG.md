@@ -9,6 +9,8 @@
   with several processes and threads the same report could be accepted twice and accepted records could be lost. No published
   version has this problem. The check no longer opens the file, and within one process only one thread at a time uses replay
   files, so other threads wait for it. If your own code reads the replay file, do it from another process.
+  A process that waits for the file asks for it every few milliseconds, for up to 5 seconds. Before, it could be refused with
+  `database is locked` while another process recorded without a pause.
 - **`trust add`, `retire`, `revoke` and `scope` wait for each other when they reach one store by different names.** The lock was on
   the folder of the path as given, so an edit through a symbolic link could undo a revocation made at the same time. An edit also writes only if the locked
   folder still holds what it read, so a folder that is moved or replaced meanwhile makes it fail instead of losing entries.
