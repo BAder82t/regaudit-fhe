@@ -301,6 +301,68 @@ def test_an_exception_from_a_signal_handler_does_not_block_later_calls(db: Path)
     assert out.strip() == "[True]", err
 
 
+def _held_almost_always(db: Path) -> subprocess.Popen[str]:
+    """Another process that holds the write lock, except for 3 ms after every 150 ms."""
+    holder = _python(
+        "import sqlite3\n"
+        "conn = sqlite3.connect(path, timeout=30, isolation_level=None)\n"
+        "conn.execute('BEGIN IMMEDIATE'); print('ready', flush=True)\n"
+        "while True:\n"
+        "    time.sleep(0.15); conn.execute('COMMIT')\n"
+        "    time.sleep(0.003); conn.execute('BEGIN IMMEDIATE')\n",
+        str(db),
+    )
+    assert holder.stdout is not None
+    assert holder.stdout.readline() == "ready\n"
+    return holder
+
+
+def test_a_record_gets_its_turn_when_the_lock_is_free_only_for_moments(db: Path) -> None:
+    cache = SqliteReplayCache(db, private_storage=True)
+    holder = _held_almost_always(db)
+    try:
+        got = [cache.record("k", str(n), now=NOW, retain=DAY) for n in range(20)]
+    finally:
+        holder.kill()
+        holder.communicate(timeout=30)
+    assert got == [True] * 20
+    assert _rows(db) == sorted(str(n) for n in range(20))
+
+
+def test_a_lock_that_is_never_released_is_refused_after_the_wait(
+    db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = SqliteReplayCache(db, private_storage=True)
+    monkeypatch.setattr(replay, "_LOCK_WAIT_S", 0.5)
+    holder = sqlite3.connect(db, isolation_level=None)
+    try:
+        holder.execute("BEGIN IMMEDIATE")
+        start = time.monotonic()
+        with pytest.raises(replay.ReplayStateError, match="database is locked"):
+            cache.record("k", "a", now=NOW, retain=DAY)
+        assert time.monotonic() - start >= 0.5
+        holder.execute("ROLLBACK")
+    finally:
+        holder.close()
+    assert _rows(db) == []
+    assert cache.record("k", "a", now=NOW, retain=DAY) is True
+
+
+def test_a_commit_waits_for_a_reader_and_is_not_repeated(db: Path) -> None:
+    cache = SqliteReplayCache(db, private_storage=True)
+    reader = sqlite3.connect(db, isolation_level=None, check_same_thread=False)
+    try:
+        reader.execute("BEGIN")
+        reader.execute("SELECT COUNT(*) FROM replay").fetchone()
+        done = threading.Timer(0.7, lambda: reader.execute("COMMIT"))
+        done.start()
+        assert cache.record("k", "a", now=NOW, retain=DAY) is True
+        done.join(30)
+    finally:
+        reader.close()
+    assert _rows(db) == ["a"]
+
+
 def test_forking_while_other_threads_record_leaves_the_child_able_to_record(db: Path) -> None:
     proc = _python(
         "import os, warnings\n"

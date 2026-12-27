@@ -3960,7 +3960,10 @@
   },
   "tests/test_replay_many_processes.py": {
    "functions": {
+    "test_a_commit_waits_for_a_reader_and_is_not_repeated": "714f5cca57f3a6081bd99b9eb0acd427eee10f8e10add2087294761fdc8e21b3",
     "test_a_forked_child_can_use_the_file_while_the_parent_has_it_open": "d765c7430837e3e4ef572731890fca348fe57bb353fb84f9b114bb3ce4dc37a6",
+    "test_a_lock_that_is_never_released_is_refused_after_the_wait": "c9997a4871bdab4d67df8a6b5d4668f7d506f43407728e09d20e5d49f4aa023a",
+    "test_a_record_gets_its_turn_when_the_lock_is_free_only_for_moments": "c84eda77b352f93c68440a2d7cd286cc07e698f14b23ea2537ac0d5d7df44cc4",
     "test_an_exception_from_a_signal_handler_does_not_block_later_calls": "ad81fc9255b219d5c51df149de0d36fcfc3ca9cb530b7c9de71347473b97cac6",
     "test_every_report_is_accepted_once_and_stays_recorded": "bcb8f23a23b1254bb4687aaf612a13564f015077c63d35d0a0c281dfed8f0279",
     "test_forking_while_other_threads_record_leaves_the_child_able_to_record": "cbb44e3e134f9a2ce5a3a8dc88ea0894791da089554fe9d07e019a20398101c8",
@@ -3969,7 +3972,10 @@
     "test_only_one_connection_of_a_process_is_open_at_a_time": "ba188a8324e598a0bd14e08f66dee07de17aecca45e1e68de853278a9558f70a"
    },
    "ids": [
+    "test_a_commit_waits_for_a_reader_and_is_not_repeated",
     "test_a_forked_child_can_use_the_file_while_the_parent_has_it_open",
+    "test_a_lock_that_is_never_released_is_refused_after_the_wait",
+    "test_a_record_gets_its_turn_when_the_lock_is_free_only_for_moments",
     "test_an_exception_from_a_signal_handler_does_not_block_later_calls",
     "test_every_report_is_accepted_once_and_stays_recorded[0]",
     "test_every_report_is_accepted_once_and_stays_recorded[60000]",
