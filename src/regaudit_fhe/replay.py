@@ -46,6 +46,7 @@ Licensed under AGPL-3.0-or-later.
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import json
 import math
@@ -57,7 +58,7 @@ import threading
 from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, ParamSpec, Protocol, TypeVar, runtime_checkable
 
 from ._storage_policy import (
     acl_problem,
@@ -290,13 +291,48 @@ def _read_meta(conn: sqlite3.Connection) -> dict[str, Any]:
     }
 
 
+# On POSIX, closing any descriptor of a file drops every lock this process holds on it, sqlite's included. A record in
+# progress in another thread then loses its lock, and what another process recorded in the meantime is overwritten.
+# sqlite tries to prevent this for its own descriptors, but reports were still lost when threads opened and closed
+# connections side by side. So within one process only one replay call at a time has a replay file open, from before the
+# open until after the close. Between processes sqlite's locks then work as documented. Nothing outside this lock may
+# open a replay file, not even to look at it: the storage checks go by name.
+_ONE_AT_A_TIME = threading.RLock()
+
+_P = ParamSpec("_P")
+_T = TypeVar("_T")
+
+
+def _alone(call: Callable[_P, _T]) -> Callable[_P, _T]:
+    @functools.wraps(call)
+    def inner(*args: _P.args, **kwargs: _P.kwargs) -> _T:
+        with (
+            _ONE_AT_A_TIME
+        ):  # not acquire() and release(): an exception from a signal handler must not leave it held
+            return call(*args, **kwargs)
+
+    return inner
+
+
+if hasattr(os, "register_at_fork"):
+    # So that a child never starts with a replay file open, or with sqlite in the middle of a call.
+    os.register_at_fork(
+        before=_ONE_AT_A_TIME.acquire,
+        after_in_parent=_ONE_AT_A_TIME.release,
+        after_in_child=_ONE_AT_A_TIME.release,
+    )
+
+
+@_alone
 def replay_file_status(path: str | Path) -> dict[str, Any]:
     """Read-only description of a replay file, for operators. Writes nothing."""
     target = Path(path)
     if not target.is_file():
         raise ReplayStateError(f"{str(path)!r} is not a file")
     try:
-        conn = sqlite3.connect(f"{target.resolve().as_uri()}?mode=ro", uri=True, timeout=5.0)
+        conn = sqlite3.connect(
+            f"{target.resolve().as_uri()}?mode=ro", timeout=5.0, isolation_level=None, uri=True
+        )
         try:
             conn.execute("PRAGMA trusted_schema = OFF")
             state = _classify(conn)
@@ -399,7 +435,9 @@ def _build_destination(
 
 def _verify_destination(path: str, count: int, row_digest: str, meta: tuple[Any, ...]) -> None:
     """The file that will serve is read back: its objects, its policy record and every row."""
-    conn = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True, timeout=5.0)
+    conn = sqlite3.connect(
+        f"{Path(path).resolve().as_uri()}?mode=ro", timeout=5.0, isolation_level=None, uri=True
+    )
     try:
         conn.execute("PRAGMA trusted_schema = OFF")
         if _classify(conn) != _CURRENT:
@@ -445,6 +483,22 @@ def _fsync_path(path: str) -> None:
         os.close(fd)
 
 
+def _not_inside_another_call(call: Callable[_P, _T]) -> Callable[_P, _T]:
+    """The lock lets the same thread in again, as a signal handler does. Then sqlite may be in the middle of a write."""
+
+    @functools.wraps(call)
+    def inner(*args: _P.args, **kwargs: _P.kwargs) -> _T:
+        if _ONE_AT_A_TIME._is_owned():  # type: ignore[attr-defined]
+            raise ReplayMigrationRefused(
+                "this thread is already using a replay file, so it cannot migrate one now"
+            )
+        return call(*args, **kwargs)
+
+    return inner
+
+
+@_not_inside_another_call
+@_alone
 def migrate_replay_file(
     path: str | Path,
     *,
@@ -623,6 +677,7 @@ class SqliteReplayCache:
 
     scope = SCOPE_LOCAL_PERSISTENT
 
+    @_alone
     def __init__(
         self, path: str | Path, capacity: int = 1_000_000, *, private_storage: bool = False
     ) -> None:
@@ -684,7 +739,8 @@ class SqliteReplayCache:
         if self._absolute is None:
             return
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-        with contextlib.suppress(OSError):  # it exists, or sqlite reports why it cannot be opened
+        # It exists, or sqlite reports why it cannot be opened.
+        with contextlib.suppress(OSError):
             os.close(os.open(self._absolute, flags | getattr(os, "O_CLOEXEC", 0), 0o600))
 
     def _refuse_unsafe_directories(self) -> None:
@@ -695,24 +751,21 @@ class SqliteReplayCache:
             raise ReplayStorageUnsafe(f"replay store {self._path!r} refused: {problem}")
 
     def _storage_state(self) -> tuple[str | None, tuple[int, int] | None]:
-        """The problem with the file as it opens now, if any, and which file that is."""
+        """The problem with the file as it is now, if any, and which file that is.
+
+        The file is never opened here: closing it again would drop the lock of a record in progress in another thread,
+        and another process could then accept the same report. See ``_ONE_AT_A_TIME``.
+        """
         if self._absolute is None:
             return "it is not a file", None
         problem = platform_problem() or directory_problem(os.path.dirname(self._absolute))
         if problem is not None:
             return problem, None
-        flags = (
-            os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
-        )
         try:
-            fd = os.open(self._absolute, flags)
+            info = os.lstat(self._absolute)
         except OSError as exc:
-            return f"cannot open it without following a link: {exc}", None
-        try:
-            info = os.fstat(fd)
-            problem = file_problem(info) or acl_problem("the file", fd=fd)
-        finally:
-            os.close(fd)
+            return f"cannot inspect it: {exc}", None
+        problem = file_problem(info) or acl_problem("the file", path=self._absolute)
         identity = (info.st_dev, info.st_ino)
         if self._identity is not None and identity != self._identity:
             return "the file was replaced while in use", identity
@@ -757,6 +810,7 @@ class SqliteReplayCache:
             if stored is not None:
                 self._lowest[column] = stored if lowest is None else min(stored, lowest)
 
+    @_alone
     def _bind_floor(self, column: str, requested: timedelta, *, persist: bool) -> timedelta:
         wanted = _checked_requested(requested) // timedelta(microseconds=1)
         try:
@@ -802,6 +856,7 @@ class SqliteReplayCache:
         """The same, for ``trust_history_max_age``."""
         return self._bind_floor("trust_history_max_age_us", requested, persist=persist)
 
+    @_alone
     def adopt_fixed_history_window(self, *, now: datetime) -> datetime | None:
         """For the ``secure-v1`` profile. Returns the time up to which a history is not fresh, if any.
 
@@ -853,6 +908,7 @@ class SqliteReplayCache:
         except sqlite3.Error as exc:
             raise ReplayStateError(f"replay store error: {exc}") from exc
 
+    @_alone
     def _meta_or_none(self) -> dict[str, Any] | None:
         try:
             conn = self._connect()
@@ -888,6 +944,7 @@ class SqliteReplayCache:
         floor = None if meta is None else meta["trust_history_max_age_us"]
         return None if floor is None else timedelta(microseconds=floor)
 
+    @_alone
     def seen(self, key_id: str, run_id: str, *, now: datetime) -> bool:
         _check_text(key_id, run_id)
         stamp = _stamp(now)
@@ -905,6 +962,7 @@ class SqliteReplayCache:
             raise ReplayStateError(f"replay store error: {exc}") from exc
         return row is not None
 
+    @_alone
     def record(self, key_id: str, run_id: str, *, now: datetime, retain: timedelta) -> bool:
         _check_text(key_id, run_id)
         stamp = _stamp(now)
@@ -932,6 +990,17 @@ class SqliteReplayCache:
                         raise ReplayStateError(
                             "replay store is full; refusing to evict live entries"
                         )
+                    kept_for_others = self._capacity // 10
+                    if count >= self._capacity - kept_for_others:
+                        # Counted only when the store is nearly full, so the usual record stays cheap.
+                        (own,) = conn.execute(
+                            "SELECT COUNT(*) FROM replay WHERE key_id = ?", (key_id,)
+                        ).fetchone()
+                        if own >= self._capacity - kept_for_others:
+                            conn.execute("ROLLBACK")
+                            raise ReplayStateError(
+                                "this key has used its part of the replay store; the rest is kept for other keys"
+                            )
                     conn.execute(
                         "INSERT INTO replay (key_id, run_id, expires_at) VALUES (?, ?, ?)",
                         (key_id, run_id, expires),

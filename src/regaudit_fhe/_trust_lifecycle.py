@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from ._keys import spki_fingerprint
-from ._store_write import store_lock, sync_directory
+from ._store_write import LockedPath, StoreChangedError, store_lock, sync_directory
 from ._time import parse_rfc3339
 from .canonical import CanonicalError, loads_strict
 from .trust import (
@@ -226,11 +226,16 @@ def _write_atomic(path: str, data: bytes, expected_old: bytes, mode: int) -> Non
         backup_tmp = stage(expected_old, mode)
         if target.read_bytes() != expected_old:
             raise LifecycleRefused("the trust store changed while this edit was prepared; retry")
-        os.replace(backup_tmp, backup)
-        os.replace(new_tmp, target)
-        sync_directory(
-            directory
-        )  # DurabilityNotConfirmed: the new store is in place but not confirmed durable
+        if isinstance(path, LockedPath):
+            try:
+                path.put(new_tmp, expected_old, backup=(backup_tmp, BACKUP_SUFFIX))
+            except StoreChangedError as exc:
+                raise LifecycleRefused(str(exc)) from exc
+            path.confirm()  # DurabilityNotConfirmed: the new store is in place but not confirmed durable
+        else:
+            os.replace(backup_tmp, backup)
+            os.replace(new_tmp, target)
+            sync_directory(directory)
     finally:
         for tmp in tmp_paths:
             with contextlib.suppress(OSError):
@@ -248,14 +253,15 @@ def _mutate(
     notice: str = LOCAL_NOTICE,
 ) -> dict[str, Any]:
     # The same advisory lock as ``trust add``, so a retire/revoke and an add do not lose each other's change.
-    with store_lock(path):
+    with store_lock(path) as locked:
         return _mutate_locked(
-            path, key_id, now, change, fields=fields, touch_as_of=touch_as_of, notice=notice
+            path, locked, key_id, now, change, fields=fields, touch_as_of=touch_as_of, notice=notice
         )
 
 
 def _mutate_locked(
     path: str,
+    locked: LockedPath,
     key_id: str,
     now: datetime,
     change: Callable[[dict[str, Any], datetime], None],
@@ -266,7 +272,10 @@ def _mutate_locked(
 ) -> dict[str, Any]:
     if now.tzinfo is None:
         raise LifecycleRefused("the clock must be timezone-aware")
-    real, mode, raw, payload = _read(path)
+    try:
+        real, mode, raw, payload = _read(locked)
+    except TrustStoreError as exc:
+        raise TrustStoreError(str(exc).replace(repr(locked), repr(path))) from exc
     problem = store_directory_problem(path) or store_rewrite_problem(real)
     if problem is not None:
         raise LifecycleRefused(
@@ -294,7 +303,9 @@ def _mutate_locked(
     except TrustStoreError as exc:
         raise LifecycleRefused(f"refused, nothing written: {exc}") from exc
     data = (_dump(payload)).encode("utf-8")
-    _write_atomic(real, data, raw, mode)
+    if real != locked:  # a link was put in place of the file after the lock was taken
+        raise LifecycleRefused("the trust store changed while this edit was prepared; retry")
+    _write_atomic(locked, data, raw, mode)
     return {
         "key_id": key_id,
         "before": before,
@@ -501,14 +512,15 @@ def migrate_store(
 
 
 def _write_new(path: str, data: bytes, mode: int) -> None:
-    """A new file, durably, or nothing."""
+    """A new file, durably, or nothing. Nobody else gets the right to write it, whatever ``mode`` says."""
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         with os.fdopen(fd, "wb") as handle:
+            # Never by name: the name could lead elsewhere by now.
+            os.fchmod(handle.fileno(), mode & ~0o022)
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        os.chmod(path, mode)
         directory = os.open(os.path.dirname(os.path.realpath(path)), os.O_RDONLY)
         try:
             os.fsync(directory)
@@ -525,6 +537,7 @@ def migrate(
 ) -> dict[str, Any]:
     """Write a new ``entries`` store. The source is left untouched; an existing target is refused."""
     real, mode = _resolve(source)
+    exposed = store_storage_problem(real)
     try:
         payload = loads_strict(Path(real).read_bytes(), max_bytes=MAX_TRUST_STORE_BYTES)
     except (OSError, CanonicalError, RecursionError) as exc:
@@ -547,6 +560,7 @@ def migrate(
         "keys": rows,
         "issuer_binding": OPERATOR_DECLARED,
         "authenticated_binding": False,
+        "source_storage_problem": exposed,
         "notice": "The source is unchanged. Under the new store a report whose signed issuer differs from the "
         "stated issuer is refused (ISSUER_MISMATCH): check the stated issuers against your reports first. "
         "Each --issuer is your statement as a local operator, not proof that the key belongs to that issuer: no "

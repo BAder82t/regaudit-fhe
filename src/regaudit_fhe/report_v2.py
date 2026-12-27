@@ -597,7 +597,11 @@ def parse_envelope(data: Mapping[str, Any] | str | bytes) -> AuditEnvelope | Aud
         return AuditEnvelopeV2.from_dict(data)
     if schema == SCHEMA_V1:
         try:
-            return AuditEnvelope.from_dict(data)
+            env = AuditEnvelope.from_dict(data)
+            if _has_unread_members(data):
+                # Kept readable for old reports. verify() says so, and refuses the object outside development.
+                object.__setattr__(env, "_members_left_out", True)
+            return env
         except (KeyError, TypeError, ValueError) as exc:
             raise EnvelopeFormatError("BAD_VALUE", f"malformed v1 envelope: {exc}") from exc
     raise EnvelopeFormatError("BAD_SCHEMA", f"unknown envelope schema {schema!r}")
@@ -706,6 +710,16 @@ def _require_strict_v1_shape(data: Mapping[str, Any]) -> None:
         raise EnvelopeFormatError(
             "UNKNOWN_FIELD", f"timestamp must have exactly the members {sorted(_V1_TIMESTAMP_KEYS)}"
         )
+
+
+def _has_unread_members(data: Mapping[str, Any]) -> bool:
+    """Whether a v1 report has members that its signature does not cover and that nothing reads."""
+    receipt, timestamp = data.get("receipt"), data.get("timestamp")
+    return bool(
+        set(data) - _V1_STRICT_REQUIRED - _V1_STRICT_OPTIONAL
+        or (isinstance(receipt, Mapping) and set(receipt) - _V1_RECEIPT_KEYS)
+        or (isinstance(timestamp, Mapping) and set(timestamp) - _V1_TIMESTAMP_KEYS)
+    )
 
 
 def _dump_exact(value: Any) -> str:

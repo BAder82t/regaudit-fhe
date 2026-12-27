@@ -1017,8 +1017,11 @@ class _Buyer:
         self.policy = self.write("policy.json", json.dumps(self.rules(0.9)))
 
     def write(self, name: str, text: str) -> str:
-        (self.dir / name).write_text(text)
-        return str(self.dir / name)
+        path = self.dir / name
+        path.write_text(text)
+        # Whatever the umask: a strict profile refuses a policy that others can change.
+        path.chmod(0o600)
+        return str(path)
 
     def statement(self, **kw: Any) -> str:
         kw.setdefault("issued_at", datetime.now(UTC) - timedelta(minutes=1))

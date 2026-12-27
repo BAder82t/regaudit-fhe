@@ -21,6 +21,7 @@ import hashlib
 import json
 import math
 import os
+import stat
 import sys
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
@@ -53,8 +54,10 @@ from ._signing_key import (
     open_private_key,
 )
 from ._signing_key import read_private_file as _read_private_file
+from ._storage_policy import acl_problem, file_problem, platform_problem, resolve_file
 from ._store_write import (
     DurabilityNotConfirmed,
+    LockedPath,
     StoreLockError,
     store_lock,
     sync_store,
@@ -460,16 +463,18 @@ def _cmd_keygen(args: argparse.Namespace) -> int:
     return 0
 
 
-def _load_store_payload(path: str) -> dict[str, Any] | None:
-    """The raw ``entries``-form payload of an existing trust store, or None if the file is absent."""
-    if not Path(path).exists():
-        return None
-    payload = loads_strict(Path(path).read_bytes(), max_bytes=MAX_INPUT_BYTES)
+def _load_store_payload(path: str) -> tuple[dict[str, Any], bytes | None]:
+    """The ``entries``-form payload of a trust store and its bytes, or an empty one and None if the file is absent."""
+    try:
+        raw = Path(path).read_bytes()
+    except FileNotFoundError:
+        return {"entries": {}}, None
+    payload = loads_strict(raw, max_bytes=MAX_INPUT_BYTES)
     if not isinstance(payload, dict) or "entries" not in payload:
         raise TrustStoreError(
             f"{path!r} is not an 'entries' trust store; refusing to convert or overwrite it"
         )
-    return payload
+    return payload, raw
 
 
 def _cmd_trust_add(args: argparse.Namespace) -> int:
@@ -519,12 +524,12 @@ def _cmd_trust_add(args: argparse.Namespace) -> int:
     # Only taking the lock is reported as "cannot lock"; anything later is reported by the step that failed.
     with contextlib.ExitStack() as stack:
         try:
-            stack.enter_context(store_lock(args.store))
+            locked = stack.enter_context(store_lock(args.store))
         except StoreLockError as exc:
             sys.stderr.write(f"cannot lock {args.store!r}: {exc}\n")
             return 3
         try:
-            return _trust_add_locked(args, pem, actual)
+            return _trust_add_locked(args, pem, actual, locked)
         except OSError as exc:
             sys.stderr.write(
                 f"trust add failed with an I/O error: {exc}. Run 'regaudit-fhe trust status --store {args.store}' "
@@ -546,24 +551,28 @@ def _not_durable_message(store: str, key_id: str | None, exc: OSError) -> str:
     )
 
 
-def _trust_add_locked(args: argparse.Namespace, pem: str, actual: str) -> int:
-    problem = store_file_problem(args.store) or store_location_problem(args.store)
+def _trust_add_locked(args: argparse.Namespace, pem: str, actual: str, locked: LockedPath) -> int:
+    """``locked`` is the real file. Everything is read and written there; the name as given is only checked."""
+    problem = (
+        store_file_problem(args.store)
+        or store_location_problem(args.store)
+        or store_file_problem(locked)
+        or store_location_problem(locked)
+    )
     if problem is not None:
         sys.stderr.write(
             f"refused, nothing written: another account could have changed {args.store!r}: {problem}. "
             "Fix that and check what the store holds first, because adding a key would make it look reviewed.\n"
         )
         return 3
-    problem = store_storage_problem(args.store)
+    problem = store_storage_problem(locked)
     if problem is not None:  # a platform that cannot establish this
         sys.stderr.write(f"warning: strict profiles refuse this store: {problem}\n")
     try:
-        payload = _load_store_payload(args.store)
+        payload, base = _load_store_payload(locked)
     except (TrustStoreError, CanonicalError, OSError, RecursionError) as exc:
         sys.stderr.write(f"--store: {exc}\n")
         return 3
-    if payload is None:
-        payload = {"entries": {}}
     entries = payload["entries"]
     if not isinstance(entries, dict):
         sys.stderr.write("--store: 'entries' must be an object\n")
@@ -579,7 +588,7 @@ def _trust_add_locked(args: argparse.Namespace, pem: str, actual: str) -> int:
         # Same key_id, issuer and key, still plain active: a repeat (for example after an unconfirmed write). Nothing
         # is replaced; the store is synced again and success is reported only if that now works.
         try:
-            sync_store(args.store)
+            sync_store(locked)
         except DurabilityNotConfirmed as exc:
             sys.stderr.write(_not_durable_message(args.store, args.key_id, exc))
             return 3
@@ -598,7 +607,9 @@ def _trust_add_locked(args: argparse.Namespace, pem: str, actual: str) -> int:
         sys.stderr.write(f"refused, nothing written: {exc}\n")
         return 2
     try:
-        write_store_atomic(args.store, (json.dumps(payload, indent=2) + "\n").encode("utf-8"))
+        write_store_atomic(
+            locked, (json.dumps(payload, indent=2) + "\n").encode("utf-8"), base=base
+        )
     except DurabilityNotConfirmed as exc:
         sys.stderr.write(_not_durable_message(args.store, args.key_id, exc))
         return 3
@@ -746,18 +757,19 @@ def _cmd_trust_migrate(args: argparse.Namespace) -> int:
             return 2
         issuers[key_id] = issuer
     try:
-        print(
-            json.dumps(
-                migrate_store_file(
-                    args.source,
-                    args.target,
-                    issuers,
-                    now=datetime.now(timezone.utc),
-                    dry_run=args.dry_run,
-                ),
-                indent=2,
-            )
+        done = migrate_store_file(
+            args.source,
+            args.target,
+            issuers,
+            now=datetime.now(timezone.utc),
+            dry_run=args.dry_run,
         )
+        print(json.dumps(done, indent=2))
+        if done["source_storage_problem"] is not None:
+            sys.stderr.write(
+                f"warning: another account could have changed the source: {done['source_storage_problem']}. The new store "
+                "does not show that. Compare every fingerprint above with its issuer before you use it.\n"
+            )
     except MigrationRefused as exc:
         sys.stderr.write(f"refused, nothing written: {exc}\n")
         return 2
@@ -899,6 +911,29 @@ def _positive_seconds(text: str) -> float:
     return value
 
 
+def _read_policy(path: str, *, strict: bool) -> tuple[bytes, str | None]:
+    """The policy, and why another account could change it, if it could. A strict profile refuses that."""
+    problem, target = platform_problem(), path
+    if problem is None:
+        problem, target = resolve_file(path)
+    if problem is not None:
+        if strict:
+            raise OSError(problem)
+        return _read_report(path), problem
+    fd = os.open(target, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0))
+    with os.fdopen(fd, "rb") as handle:
+        info = os.fstat(fd)
+        problem = file_problem(info, owners=(os.geteuid(), 0)) or acl_problem("the file", fd=fd)
+        if problem is not None and strict:
+            raise OSError(problem)
+        if problem is not None and not stat.S_ISREG(info.st_mode):
+            return _read_report(path), problem
+        body = handle.read(MAX_INPUT_BYTES + 1)
+    if len(body) > MAX_INPUT_BYTES:
+        raise OSError(f"it exceeds the {MAX_INPUT_BYTES}-byte limit")
+    return body, problem
+
+
 def _read_report(path: str) -> bytes:
     size = Path(path).stat().st_size
     if size > MAX_INPUT_BYTES:
@@ -1003,6 +1038,21 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     profile_explicit = args.profile is not None
     if args.profile is None:
         args.profile = "development"
+    unread = [
+        flag
+        for flag, value in (
+            ("--revocation-pins", args.revocation_pins),
+            ("--revocation-state", args.revocation_state),
+            ("--revocation-evidence-age-seconds", args.revocation_evidence_age_seconds),
+        )
+        if value is not None
+    ]
+    if unread and args.revocation_mode == "off":
+        sys.stderr.write(
+            f"{', '.join(unread)} was given but --revocation-mode is 'off', so revocation would not be checked. Set "
+            "--revocation-mode, or remove the option.\n"
+        )
+        return 2
     replay_mode_explicit = args.replay_mode is not None
     if args.replay_mode is None:
         args.replay_mode = "off"
@@ -1205,7 +1255,7 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
         sys.stderr.write(f"malformed report: {exc}\n")
         return 2
     try:
-        policy_bytes = _read_report(args.policy)
+        policy_bytes, exposed = _read_policy(args.policy, strict=strict)
     except OSError as exc:
         sys.stderr.write(f"cannot read {args.policy!r}: {exc}\n")
         return 2
@@ -1214,6 +1264,8 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
     except PolicyFormatError as exc:
         sys.stderr.write(f"--policy: {exc}\n")
         return 2
+    if exposed is not None:  # only a development policy gets here
+        sys.stderr.write(f"warning: another account could change --policy: {exposed}\n")
     try:
         trust_store = TrustStore.from_json(args.trusted_keys.strip(), private_storage=strict)
     except TrustStoreError as exc:

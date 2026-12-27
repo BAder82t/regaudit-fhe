@@ -123,6 +123,8 @@ def lab(tmp_path: Path):
         def write(self, name: str, text: str) -> str:
             path = tmp_path / name
             path.write_text(text)
+            # Whatever the umask: a strict profile refuses a policy that others can change.
+            path.chmod(0o600)
             return str(path)
 
     return Lab()

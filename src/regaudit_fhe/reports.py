@@ -71,6 +71,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 
 from ._time import parse_rfc3339
 from .canonical import decode_canonical_b64
+from .schemas import PRIMITIVES
 from .trust import TrustStore
 
 SCHEMA_VERSION: str = "regaudit-fhe.report.v1"
@@ -840,6 +841,10 @@ def _timestamp_status(
         return TS_FAILED
 
 
+# How far ahead of this machine's clock an issue time may be, as in the shared engine's default.
+_FUTURE_ALLOWANCE = _dt.timedelta(minutes=5)
+
+
 def _v1_entry_scope_ok(entry: Any, env: AuditEnvelope) -> bool:
     """Whether a v1 report is within the scope registered for its key."""
     if entry is None:
@@ -848,13 +853,19 @@ def _v1_entry_scope_ok(entry: Any, env: AuditEnvelope) -> bool:
         return False
     if entry.deployments is not None:  # v1 carries no deployment_id, so it cannot match
         return False
+    if entry.primitives is None and env.primitive not in PRIMITIVES:
+        return False  # as in the shared engine: ai_run, for one, must be named by the entry
     if entry.primitives is not None and (
         not isinstance(env.primitive, str) or env.primitive not in entry.primitives
     ):
         return False
     if entry.not_before is not None:
         try:
-            if parse_rfc3339(env.issued_at) < entry.not_before:
+            issued = parse_rfc3339(env.issued_at)
+            if (
+                issued < entry.not_before
+                or issued > _dt.datetime.now(_dt.timezone.utc) + _FUTURE_ALLOWANCE
+            ):
                 return False
         except ValueError:
             return False
@@ -894,8 +905,9 @@ def verify_envelope(
     ``tsa_verifier`` takes ``(body_bytes, token_bytes)`` and returns whether
     the RFC 3161 token verifies against the deployer's TSA root. Without it
     an attached timestamp is ``UNVERIFIED`` (``timestamp_valid`` is False).
-    ``require_verified_timestamp`` makes anything other than ``VERIFIED`` or
-    ``ABSENT`` fail the trust decision. A verified timestamp never overrides
+    ``require_verified_timestamp`` makes anything other than ``VERIFIED`` fail
+    the trust decision, ``ABSENT`` included: the timestamp is outside the
+    signature, so whoever handles the report can remove it. A verified timestamp never overrides
     revocation.
     """
     _warn_if_no_issuers(trusted_keys, trust_store)
@@ -987,7 +999,9 @@ def _verify_envelope(
 
     ts_status = _timestamp_status(env, body_bytes, tsa_verifier)
     ts_ok = ts_status in (TS_ABSENT, TS_VERIFIED)
-    ts_policy_ok = ts_ok if require_verified_timestamp else ts_status != TS_FAILED
+    ts_policy_ok = (
+        ts_status == TS_VERIFIED if require_verified_timestamp else ts_status != TS_FAILED
+    )
 
     integrity_ok = sha_ok and sig_ok
     if has_trust_material:
@@ -1033,8 +1047,8 @@ def verify_envelope_or_raise(
     A ``TrustStore`` is required: this function never silently accepts
     self-asserted issuers. Callers that genuinely want the legacy weak
     path should call :func:`verify_envelope` or :func:`verify_receipt`
-    directly. With ``require_verified_timestamp`` an attached timestamp that
-    no ``tsa_verifier`` validated raises ``TimestampUnverified``; a timestamp
+    directly. With ``require_verified_timestamp`` a report without a timestamp, or
+    with one that no ``tsa_verifier`` validated, raises ``TimestampUnverified``; a timestamp
     that fails validation always raises ``TimestampInvalid``.
     """
     from .trust import (
@@ -1093,10 +1107,14 @@ def verify_envelope_or_raise(
         raise TimestampInvalid(
             "RFC 3161 timestamp token failed validation against the deployer's TSA root"
         )
-    if require_verified_timestamp and outcome.timestamp_status == TS_UNVERIFIED:
+    if require_verified_timestamp and outcome.timestamp_status != TS_VERIFIED:
         raise TimestampUnverified(
-            "a timestamp is attached but no tsa_verifier validated it, and the "
-            "policy requires verified timestamp evidence"
+            "the policy requires verified timestamp evidence, and the report has "
+            + (
+                "no timestamp"
+                if outcome.timestamp_status == TS_ABSENT
+                else "a timestamp that no tsa_verifier validated"
+            )
         )
     return outcome
 
