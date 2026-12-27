@@ -62,6 +62,8 @@ A policy file (`policy_version` 1, the format of `regaudit_fhe.evidence_policy`)
 
 `evaluate` verifies the report against the trust store and then applies the policy file. The policy can be used to limit the allowed issuers and key ids. It can also set a maximum age for the report in days. You can also add the model digest and set thresholds for metric claims. stdout is a JSON object containing `accepted`, reasons for any check that failed (one reason code for each one), and the SHA-256 of the report and the policy file as they were read. A report that verification refuses gives the single reason `NOT_TRUSTED`. Running `verify` on it gives the reason why.
 
+Outside the development profile, `evaluate` refuses a policy file that other accounts can change, with exit `2`. Under `umask 002`, the default of some Linux systems, a new file is one of these. Create the file with `umask 077`, in a folder that only you can use.
+
 | Exit | Meaning |
 | ---- | ------- |
 | `0` | accepted: the report is trusted and every check of the policy holds |

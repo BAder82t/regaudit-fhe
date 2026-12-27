@@ -117,8 +117,8 @@ SECURITY_GATE_MODULES: dict[str, dict[str, object]] = {
         "why": "storage policy: durability outcomes, lock and recovery",
     },
     "tests/test_smaller_hardening.py": {
-        "min_tests": 34,
-        "why": "smaller hardening of storage, verification, replay, the command line and the server",
+        "min_tests": 24,
+        "why": "smaller hardening of storage, verification, replay and the command line",
     },
     "tests/test_claim_labels_http.py": {
         "min_tests": 3,
@@ -171,7 +171,7 @@ SECURITY_GATE_MODULES: dict[str, dict[str, object]] = {
         "why": "server signing key: permission, startup refusals, no fallback key, no secret in output",
     },
     "tests/test_server_hardening.py": {
-        "min_tests": 32,
+        "min_tests": 42,
         "why": "HTTP verify and server trust paths",
     },
     "tests/test_server_security_maintenance.py": {

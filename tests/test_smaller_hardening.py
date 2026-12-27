@@ -2,19 +2,14 @@
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import copy
-import errno
 import hashlib
 import json
-import logging
 import os
-import socket
 import stat
 import sys
 import threading
-import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -441,128 +436,3 @@ def test_verify_refuses_revocation_files_that_it_would_not_read(
     argv = ["verify", "--input", str(report), "--allow-self-signed"]
     assert cli.main([*argv, "--revocation-state", str(tmp_path / "state")]) == 2
     assert "revocation would not be checked" in capsys.readouterr().err
-
-
-# ---- HTTP server -------------------------------------------------------------------------------------------------
-
-
-@pytest.fixture
-def server() -> Any:
-    pytest.importorskip("fastapi")
-    from regaudit_fhe import server as module
-
-    return module
-
-
-def test_the_server_does_not_start_with_a_replay_file_it_would_not_use(
-    server: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("REGAUDIT_FHE_API_KEYS", "k:admin")
-    monkeypatch.setenv("REGAUDIT_FHE_REPLAY_DB", str(tmp_path / "replay.db"))
-    monkeypatch.delenv("REGAUDIT_FHE_REPLAY_MODE", raising=False)
-    with pytest.raises(rf.verification.PolicyError, match="REGAUDIT_FHE_REPLAY_MODE"):
-        server.load_config_from_env()
-    assert not (tmp_path / "replay.db").exists()
-
-
-def test_the_client_address_is_not_taken_from_a_header(server: Any) -> None:
-    assert server.uvicorn_options_from_env()["proxy_headers"] is False
-
-
-def test_log_lines_are_plain_ascii(server: Any) -> None:
-    text = "a\u202eb\x7f\x1b[2J\u200b\u0085\u2028é"
-    record = logging.LogRecord("n", logging.INFO, "f", 1, "m", None, None)
-    record.path = text
-    line = server._JSONFormatter().format(record)
-    assert line.isascii() and line.isprintable()
-    assert json.loads(line)["path"] == text
-
-
-@pytest.mark.parametrize(
-    ("sent", "kept"),
-    [("abc-1.2:3/4+5=6@x", True), ("Z" * 128, True), ("Z" * 129, False), ('a"b', False), ("a b", False)],
-)  # fmt: skip
-def test_only_a_short_plain_request_id_is_taken_over(server: Any, sent: str, kept: bool) -> None:
-    from ._asgi import client_for
-
-    app = server.build_app(
-        config=server.ServerConfig(
-            api_keys={},
-            dev_mode=True,
-            max_body_bytes=10_000,
-            rate_limit_per_min=60,
-            request_timeout_s=5.0,
-            cors_origins=(),
-        )
-    )
-    answer = client_for(app).get("/healthz", headers={"x-request-id": sent}).headers["x-request-id"]
-    assert (answer == sent) is kept and len(answer) <= 128
-
-
-def test_a_raised_body_limit_does_not_apply_to_reports(server: Any) -> None:
-    from ._asgi import client_for
-
-    app = server.build_app(
-        config=server.ServerConfig(
-            api_keys={"key": frozenset({"admin"})},
-            dev_mode=False,
-            max_body_bytes=16 << 20,
-            rate_limit_per_min=60,
-            request_timeout_s=30.0,
-            cors_origins=(),
-            trust_store=_store(_signer()),
-        )
-    )
-    body = b'{"envelope": [' + b" " * (5 << 20) + b"]}"
-    auth = {"authorization": "Bearer key", "content-type": "application/json"}
-    assert client_for(app).post("/v1/verify", content=body, headers=auth).status_code == 413
-
-
-def test_a_client_that_does_not_read_its_answer_is_disconnected(
-    server: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    uvicorn = pytest.importorskip("uvicorn")
-    monkeypatch.setattr(server, "WRITE_STALL_S", 0.5, raising=False)
-
-    async def app(scope: Any, receive: Any, send: Any) -> None:
-        if scope["type"] != "http":
-            return
-        await send({"type": "http.response.start", "status": 200, "headers": []})
-        for _ in range(200):
-            await send({"type": "http.response.body", "body": b"x" * (1 << 16), "more_body": True})
-        await send({"type": "http.response.body", "body": b""})
-
-    listener = socket.socket()
-    listener.bind(("127.0.0.1", 0))
-    running = uvicorn.Server(
-        uvicorn.Config(
-            app, http=server.header_deadline_protocol(0), log_level="error", lifespan="off"
-        )
-    )
-    thread = threading.Thread(
-        target=lambda: asyncio.run(running.serve(sockets=[listener])), daemon=True
-    )
-    thread.start()
-    try:
-        end = time.monotonic() + 20
-        while not running.started and time.monotonic() < end:
-            time.sleep(0.02)
-
-        def total(pause: float) -> int:
-            with socket.create_connection(listener.getsockname()[:2], 10) as client:
-                client.sendall(b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
-                time.sleep(pause)
-                got = 0
-                try:
-                    while chunk := client.recv(1 << 20):
-                        got += len(chunk)
-                except OSError as exc:
-                    assert exc.errno in (errno.ECONNRESET, errno.EPIPE)
-                return got
-
-        whole = 200 * (1 << 16)
-        assert total(0) > whole
-        assert total(4) < whole
-    finally:
-        running.should_exit = True
-        thread.join(20)
