@@ -172,6 +172,19 @@ def test_the_encrypted_path_refuses_the_same_input(ctx, primitive, case):
         enc(ctx, **cases[case])
 
 
+@pytest.mark.parametrize(("primitive", "case"), CASES, ids=[f"{p}:{c}" for p, c in CASES])
+def test_the_input_is_refused_before_anything_is_encrypted(ctx, primitive, case, monkeypatch):
+    """TenSEAL 0.3.16 encrypts NaN and infinity without an error, newer versions refuse them, so our own check must."""
+
+    def encrypt(*_args, **_kwargs):
+        raise AssertionError("a bad input reached the encryption library")
+
+    monkeypatch.setattr(P.EncryptedSlotVec, "encrypt", encrypt)
+    _plain, enc, cases = PRIMITIVES[primitive]
+    with pytest.raises(ValueError):
+        enc(ctx, **cases[case])
+
+
 @pytest.mark.parametrize("primitive", sorted(PRIMITIVES))
 def test_the_valid_inputs_used_above_are_accepted_by_the_plaintext_path(primitive):
     plain, _enc, _cases = PRIMITIVES[primitive]
