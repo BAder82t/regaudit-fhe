@@ -32,11 +32,19 @@ from dataclasses import fields as dataclass_fields
 from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol
 
+import numpy as np
+
 from ._keys import spki_fingerprint
 from ._provenance import CONTRADICTION, UNVERIFIABLE, pin_matches
 from ._provenance import check_provenance as _check_provenance
 from ._time import parse_rfc3339
-from .ai_run_v2 import AiRunStatementV2, AiRunV2View, statement_view, verify_statement_signature
+from .ai_run_v2 import (
+    MAX_TIMESTAMPS,
+    AiRunStatementV2,
+    AiRunV2View,
+    statement_view,
+    verify_statement_signature,
+)
 from .canonical import CanonicalError, decode_canonical_b64
 from .replay import (
     SCOPE_LOCAL_PERSISTENT,
@@ -45,7 +53,12 @@ from .replay import (
     ReplayStateError,
     SqliteReplayCache,
 )
-from .report_v2 import AuditEnvelopeV2, EnvelopeFormatError, _assert_plain_json
+from .report_v2 import (
+    AuditEnvelopeV2,
+    EnvelopeFormatError,
+    _assert_plain_json,
+    assert_object_size,
+)
 from .reports import (
     SIGNATURE_ALG,
     AuditEnvelope,
@@ -466,8 +479,9 @@ def _history_state(
     return HISTORY_FRESH
 
 
-# Each entry costs one call of the policy's verifier, and anyone who handles a report can add entries.
-MAX_TIMESTAMPS = 16
+# Each entry costs one call of the policy's verifier, and anyone who handles a report can add entries. An ``ai_run`` v2
+# statement has the lower limit ``MAX_TIMESTAMPS`` of its format.
+MAX_TIMESTAMP_CALLS = 16
 
 
 def _evaluate_timestamps(
@@ -485,11 +499,11 @@ def _evaluate_timestamps(
     verifier = policy.timestamp_verifier
     if verifier is None:
         return TS_UNVERIFIED, None
-    if len(env.timestamps) > MAX_TIMESTAMPS:
+    if len(env.timestamps) > MAX_TIMESTAMP_CALLS:
         return TS_FAILED, None
     try:
         digest = env.sealed_digest()
-    except CanonicalError:
+    except (CanonicalError, TypeError, ValueError, AttributeError, RecursionError):
         return TS_FAILED, None
     verified: list[TimestampEvidence] = []
     for item in env.timestamps:
@@ -526,16 +540,42 @@ def _is_untrusted_statement(env: AiRunStatementV2) -> bool:
         return True
     if type(env.keyid) is not str or type(env.payload_type) is not str:
         return True
-    if type(env.timestamps) is not tuple:
+    # The count first: an entry that is used many times would be walked each time.
+    if type(env.timestamps) is not tuple or len(env.timestamps) > MAX_TIMESTAMPS:
         return True
+    known: dict[int, tuple[int, int]] = {}
     try:
         for item in env.timestamps:
             if type(item) is not dict:
                 return True
-            _assert_plain_json(item)
+            _assert_plain_json(item, known)
     except (EnvelopeFormatError, RecursionError):
         return True
     return False
+
+
+# The fields that hold text or a list of texts and that the engine compares. ``report.v1`` does not have all of them.
+_TEXT_FIELDS = (
+    "regulations",
+    "audience",
+    "timestamps",
+    "primitive",
+    "parameter_set_hash",
+    "issuer",
+    "key_id",
+    "public_key_fingerprint",
+    "deployment_id",
+    "audit_run_id",
+)
+
+
+def _is_unreadable_object(env: AuditEnvelope | AuditEnvelopeV2 | AiRunStatementV2) -> bool:
+    try:
+        assert_object_size(env)
+    except EnvelopeFormatError:
+        return True
+    # An array compares element by element, which has no single answer.
+    return any(isinstance(getattr(env, name, None), np.ndarray) for name in _TEXT_FIELDS)
 
 
 def _is_untrusted_object(env: AuditEnvelope | AuditEnvelopeV2 | AiRunStatementV2) -> bool:
@@ -552,12 +592,43 @@ def _is_untrusted_object(env: AuditEnvelope | AuditEnvelopeV2 | AiRunStatementV2
     fields = dataclass_fields(env)
     if {f.name for f in fields} != set(vars(env)):
         return True
+    known: dict[int, tuple[int, int]] = {}
     try:
         for f in fields:
-            _assert_plain_json(getattr(env, f.name))
+            _assert_plain_json(getattr(env, f.name), known)
     except (EnvelopeFormatError, RecursionError):
         return True
     return False
+
+
+def _malformed_result(policy: VerificationPolicy, now: datetime, fmt: str) -> VerificationResult:
+    """The refusal of a report that cannot be read. It repeats nothing from the report."""
+    store = policy.trust_store
+    return VerificationResult(
+        trust_status=INVALID,
+        accepted=False,
+        integrity_valid=False,
+        issuer_trusted=False,
+        key_status="none",
+        chronology=CHRONOLOGY_NONE,
+        signed_not_after=None,
+        timestamp_status=TS_FAILED,
+        reasons=("MALFORMED_ENVELOPE",),
+        blocking_reasons=("MALFORMED_ENVELOPE",),
+        policy_id=policy.policy_id,
+        format=fmt,
+        replay_scope="NONE",
+        replay_durable=None,
+        consumption=CONSUMPTION_NOT_CHECKED,
+        trust_history=_history_state(policy, now),
+        trust_store_as_of=store.as_of.isoformat() if store and store.as_of else None,
+        issuer="",
+        key_id="",
+        primitive="",
+        issued_at="",
+        regulations=(),
+        parameter_set_hash="",
+    )
 
 
 def verify(
@@ -584,14 +655,19 @@ def verify(
     fmt = "ai-run.v2" if statement_v2 else ("v2" if v2 else "v1")
     store = policy.trust_store
     view: AiRunV2View | None = None
-    malformed = policy.profile != "development" and _is_untrusted_object(env)
+    # Each step below that reads the report handles what a field of the wrong type does to it. Any other exception is a
+    # mistake in the policy, the trust store or the replay store, and must stay visible.
+    # The size of the whole report counts in every profile, and comes first: the strict check looks at each field alone.
+    # An ai_run v2 statement gets the strict check in every profile too: its fields are read again from the signed bytes,
+    # so a hand-built object has no say.
+    malformed = _is_unreadable_object(env) or (
+        (policy.profile != "development" or statement_v2) and _is_untrusted_object(env)
+    )
     if isinstance(env, AiRunStatementV2):
         if store is None:
             raise VerificationUnavailable(
                 "an ai_run v2 statement carries no key: verifying it needs a trust store"
             )
-        # In every profile: the fields are read again from the signed bytes, so a hand-built object has no say.
-        malformed = _is_untrusted_object(env)
         if not malformed:
             try:
                 view = statement_view(env)
@@ -599,31 +675,7 @@ def verify(
                 malformed = True
     if malformed:
         # Before any field is read: nothing about this object can be believed or repeated.
-        return VerificationResult(
-            trust_status=INVALID,
-            accepted=False,
-            integrity_valid=False,
-            issuer_trusted=False,
-            key_status="none",
-            chronology=CHRONOLOGY_NONE,
-            signed_not_after=None,
-            timestamp_status=TS_FAILED,
-            reasons=("MALFORMED_ENVELOPE",),
-            blocking_reasons=("MALFORMED_ENVELOPE",),
-            policy_id=policy.policy_id,
-            format=fmt,
-            replay_scope="NONE",
-            replay_durable=None,
-            consumption=CONSUMPTION_NOT_CHECKED,
-            trust_history=_history_state(policy, now),
-            trust_store_as_of=store.as_of.isoformat() if store and store.as_of else None,
-            issuer="",
-            key_id="",
-            primitive="",
-            issued_at="",
-            regulations=(),
-            parameter_set_hash="",
-        )
+        return _malformed_result(policy, now, fmt)
     if store is None and not policy.allow_self_signed:
         raise VerificationUnavailable(
             "no trust material configured: refusing to verify a report against its own embedded key"
@@ -683,11 +735,16 @@ def verify(
                 signing_input = env.signing_input()
             else:
                 signing_input = canonical_json(env.signed_body())
-        except (CanonicalError, TypeError, ValueError):
+        except (CanonicalError, TypeError, ValueError, RecursionError):
             signing_input = None
             block("MALFORMED_ENVELOPE")
 
-        sha_ok = signing_input is not None and sha256_hex(signing_input) == receipt.get("sha256")
+        declared = receipt.get("sha256")
+        sha_ok = (
+            signing_input is not None
+            and isinstance(declared, str)
+            and sha256_hex(signing_input) == declared
+        )
         if not sha_ok:
             block("HASH_MISMATCH")
 
@@ -740,6 +797,18 @@ def verify(
         elif prov_status == UNVERIFIABLE:
             note("PROVENANCE_UNVERIFIABLE")
 
+    try:
+        regulations = tuple(src.regulations)
+    except TypeError:
+        regulations = ()
+        block("MALFORMED_ENVELOPE")
+    # A list of names. Text would match on any part of it.
+    audience = src.audience if isinstance(src, AuditEnvelopeV2 | AiRunV2View) else None
+    audience_is_names = isinstance(audience, list | tuple) and all(
+        isinstance(name, str) for name in audience
+    )
+    if audience is not None and not audience_is_names:
+        block("MALFORMED_ENVELOPE")
     base: dict[str, Any] = {
         "policy_id": policy.policy_id,
         "format": fmt,
@@ -751,7 +820,7 @@ def verify(
         "key_id": key_id,
         "primitive": src.primitive,
         "issued_at": src.issued_at,
-        "regulations": tuple(src.regulations),
+        "regulations": regulations,
         "parameter_set_hash": src.parameter_set_hash,
         "deployment_id": src.deployment_id
         if isinstance(src, AuditEnvelopeV2 | AiRunV2View)
@@ -806,6 +875,7 @@ def verify(
             identity_ok = False
         if entry.deployments is not None and (
             not isinstance(src, AuditEnvelopeV2 | AiRunV2View)
+            or not isinstance(src.deployment_id, str)
             or src.deployment_id not in entry.deployments
         ):
             block("DEPLOYMENT_NOT_ALLOWED")
@@ -860,10 +930,9 @@ def verify(
     # ----- format, audience, freshness ---------------------------------------
     if not v2 and not policy.legacy_v1_allowed:
         block("LEGACY_V1_FORMAT")
-    audience = src.audience if isinstance(src, AuditEnvelopeV2 | AiRunV2View) else None
     if audience is not None:
         if policy.verifier_id is not None:
-            if policy.verifier_id not in audience:
+            if not audience_is_names or policy.verifier_id not in audience:
                 block("AUDIENCE_MISMATCH")
         elif policy.profile != "development":
             block("AUDIENCE_MISMATCH")

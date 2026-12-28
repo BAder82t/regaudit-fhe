@@ -7,10 +7,13 @@ from datetime import datetime
 
 # Date, "T" (or "t"), time with optional fraction of at most 6 digits, and a
 # "Z"/"z" or +hh:mm / -hh:mm offset. Basic format, space separators, offsets
-# with seconds and sub-microsecond fractions are not accepted.
+# with seconds and sub-microsecond fractions are not accepted. The hour is 00 to 23: from
+# Python 3.14, fromisoformat reads "24:00:00" as midnight of the next day, and a report
+# must not get another verdict on another Python version. The offset is at most 23:59, with
+# minutes 00 to 59: fromisoformat reads "+00:99" as one hour and 39 minutes.
 _RFC3339 = re.compile(  # fullmatch: "$" with match would accept a final "\n"
-    r"(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(\.\d{1,6})?"
-    r"([Zz]|[+-]\d{2}:\d{2})"
+    r"(\d{4})-(\d{2})-(\d{2})[Tt]([01]\d|2[0-3]):(\d{2}):(\d{2})(\.\d{1,6})?"
+    r"([Zz]|[+-]([01]\d|2[0-3]):[0-5]\d)"
 )
 
 
@@ -19,7 +22,9 @@ _FRACTION = re.compile(r"\.(\d{1,6})")
 
 def parse_rfc3339(value: str) -> datetime:
     """Parse a strict RFC 3339 timestamp; it must carry a UTC offset."""
-    if not isinstance(value, str) or not _RFC3339.fullmatch(value):
+    if not isinstance(value, str):  # not quoted: it can be nested too deeply to print
+        raise ValueError("not an RFC 3339 timestamp: not text")
+    if not _RFC3339.fullmatch(value):
         raise ValueError(f"not an RFC 3339 timestamp: {value!r}")
     text = value[:-1] + "+00:00" if value[-1] in "Zz" else value
     text = text.replace("t", "T", 1)

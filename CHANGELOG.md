@@ -67,6 +67,21 @@
     validate reports yourself.
   - `parameter_set_hash` of a plain report changes, so a pin on it must be updated. Verification does not read
     `security_bits`: versions 0.1.0 to 0.2.1 verify the new reports, and older reports verify with the same result.
+- **A policy rule that names a `unit` now fails if a claim it is about uses another unit** (`RULE_n_UNIT_MISMATCH`). Before, such a claim was ignored. An issuer could list one data file under two input names and state 0.93 `fraction` for one and 10 `percent` for the other, and a rule for `fraction` accepted the report without mentioning the second value. A report that gives one metric in different units for different data files now needs `dataset_sha256` in the rule.
+- A time with an impossible UTC offset, such as `+00:99`, is refused. It used to be read as one hour and 39 minutes. This applies to every time that is read: in reports, trust stores and revocation files. Offsets with minutes 00 to 59 are read as before.
+- A report passed as Python objects may hold only plain values: text, bytes, numbers, `None`, lists, tuples, dicts, numpy numbers and numeric numpy arrays. Any other type is refused, for example a `deque`, a set, an iterator, or a numpy array of text or objects. `verify` with the `development` profile used to accept some of these. The other profiles are stricter already, and reports read from text or a file hold only plain values.
+- `verify` refuses a report object whose `audience` is not a list or tuple of names. Text was matched on any part of it, so an object signed with `audience="not-buyer-x"` was accepted by a verifier named `buyer`. The format already requires a list, so `verify_trusted` and reports read from text or a file were not affected.
+- An `EvidencePolicy` or `Rule` built by hand follows the same rules as `parse_policy`, and raises `PolicyFormatError` if it does not. They took any value before: `allowed_issuers="not-eval-lab-x"` accepted the issuer `eval-lab`, a policy with no rules accepted every trusted report, and an unknown comparison was treated as `==`. The allow-lists may be a list, tuple, set or frozenset. A policy saved with `pickle` is checked when it is loaded. Policies read with `parse_policy` are not affected.
+- A report passed as Python objects is refused if its JSON text would be longer than about 16 MiB. The limit for text and files is still 4 MiB.
+
+### Fixed
+
+- The time `24:00:00` is refused on every Python version. Python 3.14 reads it as midnight of the next day, so the same report could get another verdict there.
+- `verify_trusted`, `verify` and `evaluate_evidence` refuse a report object that was made without its fields. They used to raise `AttributeError`.
+- `verify` refuses a report object with a value of the wrong type in a field, such as a number where a list belongs, with `MALFORMED_ENVELOPE`. It used to raise `TypeError`, `ValueError` or `RecursionError`.
+- `parse_policy` raises `PolicyFormatError` for a policy given as a Python dict whose field names are not strings.
+- Error messages that quote a report or a policy are at most 2,000 characters. A long field name could make one almost as large as the report.
+- A small Python value that holds the same list many times can no longer keep the strict parser or `verify` busy. Its size counts every time it is used, and `verify` measures the whole report before it reads any field. The timestamps of an `ai_run` v2 statement are counted and measured before they are copied. Reports read from text or a file could not do this.
 
 ## 0.3.0 — unreleased
 

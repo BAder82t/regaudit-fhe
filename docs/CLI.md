@@ -64,6 +64,8 @@ A policy file (`policy_version` 1, the format of `regaudit_fhe.evidence_policy`)
 
 Outside the development profile, `evaluate` refuses a policy file that other accounts can change, with exit `2`. Under `umask 002`, the default of some Linux systems, a new file is one of these. Create the file with `umask 077`, in a folder that only you can use.
 
+A rule that names a `unit` needs every claim it is about (the same kind and metric, and the same data file if the rule names one) to use that unit. A claim in another unit fails the rule with `RULE_n_UNIT_MISMATCH` (`n` is the rule's position in `require`, starting at 0), because it cannot be compared with the threshold and could contradict the claim that passes. If a report gives a metric in different units for different data files, add `dataset_sha256` to the rule. Such a rule does not look at claims about another data file, or claims that name no data file at all. A rule without a `unit` compares the numbers as they are.
+
 | Exit | Meaning |
 | ---- | ------- |
 | `0` | accepted: the report is trusted and every check of the policy holds |
