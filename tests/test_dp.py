@@ -73,7 +73,10 @@ def test_privatize_report_noises_named_fields_only():
 
 def test_privatize_report_rejects_boolean_and_unknown_fields():
     report = rf.fairness_oracle(
-        np.array([1.0, 0.0]), np.array([1.0, 0.0]), np.array([1.0, 0.0]), np.array([0.0, 1.0])
+        np.array([1.0, 0.0, 1.0, 0.0]),
+        np.array([1.0, 0.0, 1.0, 1.0]),
+        np.array([1.0, 1.0, 0.0, 0.0]),
+        np.array([0.0, 0.0, 1.0, 1.0]),
     )
     spec = dp.DPSpec(sensitivity=1.0, epsilon=1.0)
     with pytest.raises(dp.DPError):
@@ -117,7 +120,10 @@ def test_dp_block_is_signed_into_envelope_and_tamper_evident():
 
 def test_dp_block_survives_envelope_roundtrip():
     report = rf.fairness_oracle(
-        np.array([1.0, 0.0]), np.array([1.0, 0.0]), np.array([1.0, 0.0]), np.array([0.0, 1.0])
+        np.array([1.0, 0.0, 1.0, 0.0]),
+        np.array([1.0, 0.0, 1.0, 1.0]),
+        np.array([1.0, 1.0, 0.0, 0.0]),
+        np.array([0.0, 0.0, 1.0, 1.0]),
     )
     spec = dp.DPSpec(sensitivity=1.0, epsilon=2.0, mechanism=dp.GAUSSIAN, delta=1e-5)
     priv, block = dp.privatize_report(report, {"demographic_parity_diff": spec}, rng=dp.make_rng(3))

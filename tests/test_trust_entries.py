@@ -157,7 +157,10 @@ def test_phase1_api_treats_non_active_keys_as_revoked():
     env = rf.envelope(
         "fairness",
         rf.audit_fairness(
-            np.array([1.0, 0.0]), np.array([1.0, 0.0]), np.array([1.0, 0.0]), np.array([0.0, 1.0])
+            np.array([1.0, 0.0, 1.0, 0.0]),
+            np.array([1.0, 0.0, 1.0, 1.0]),
+            np.array([1.0, 1.0, 0.0, 0.0]),
+            np.array([0.0, 0.0, 1.0, 1.0]),
         ),
         signer=s,
     )
@@ -244,7 +247,10 @@ def _v1_env(signer):
     return rf.envelope(
         "fairness",
         rf.audit_fairness(
-            np.array([1.0, 0.0]), np.array([1.0, 0.0]), np.array([1.0, 0.0]), np.array([0.0, 1.0])
+            np.array([1.0, 0.0, 1.0, 0.0]),
+            np.array([1.0, 0.0, 1.0, 1.0]),
+            np.array([1.0, 1.0, 0.0, 0.0]),
+            np.array([0.0, 0.0, 1.0, 1.0]),
         ),
         signer=signer,
     )

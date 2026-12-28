@@ -48,7 +48,10 @@ def test_build_app_is_a_documented_supported_entry_point():
 def _signed():
     signer = rf.Signer.generate(issuer="acme", key_id="k1")
     report = rf.audit_fairness(
-        np.array([1.0, 0.0]), np.array([1.0, 0.0]), np.array([1.0, 0.0]), np.array([0.0, 1.0])
+        np.array([1.0, 0.0, 1.0, 0.0]),
+        np.array([1.0, 0.0, 1.0, 1.0]),
+        np.array([1.0, 1.0, 0.0, 0.0]),
+        np.array([0.0, 0.0, 1.0, 1.0]),
     )
     return rf.envelope("fairness", report, signer=signer), signer
 

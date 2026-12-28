@@ -123,6 +123,7 @@ from ._limits import (
 )
 from .canonical import CanonicalError, loads_strict
 from .cli import SCHEMAS, _audit_dispatch
+from .egf_imss import UndefinedFairnessMetric
 from .replay import ReplayCache, SqliteReplayCache
 from .report_v2 import EnvelopeFormatError, parse_envelope_strict
 from .schemas import SchemaError, list_schemas, load_schema
@@ -1481,6 +1482,10 @@ def build_app(
             )
         except SchemaError as exc:
             raise HTTPException(422, _bounded_detail(str(exc))) from exc
+        except UndefinedFairnessMetric as exc:
+            # The message names the rates and the group fields, never a count or a value.
+            logger.warning("audit_input_rejected", extra={"error_type": type(exc).__name__})
+            raise HTTPException(422, str(exc)) from exc
         except (ValueError, OverflowError) as exc:
             # The primitives reject inputs the schema cannot express (for example arrays of unequal length).
             # Say so with a 422. The log carries a fixed message and the exception class only: the exception
@@ -1602,6 +1607,14 @@ def build_app(
 # h11 parser has the same limit built in; its httptools parser has none and buffered one header without end.
 MAX_HEADER_BYTES = 64 * 1024
 
+# How long a client may leave an answer unread once the send buffer is full. Without this it holds its connection, and with
+# enough connections nobody else is served.
+WRITE_STALL_S = 10.0
+
+# How many requests one connection may send ahead of their answers. uvicorn accepts any number and works through them, also
+# for a client that reads nothing, and only then is the limit above reached.
+MAX_PIPELINED = 8
+
 _HEADERS_TOO_LARGE = b"HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
 
 
@@ -1628,6 +1641,7 @@ def header_deadline_protocol(timeout_s: float) -> Any:
 
     class HeaderDeadlineProtocol(base):
         _header_timer: asyncio.TimerHandle | None = None
+        _write_timer: asyncio.TimerHandle | None = None
         _unfinished = (
             0  # bytes since the parser last completed a header block or delivered body bytes
         )
@@ -1657,6 +1671,10 @@ def header_deadline_protocol(timeout_s: float) -> Any:
         def data_received(self, data: bytes) -> None:
             self._unfinished += len(data)
             super().data_received(data)
+            if self._too_many_waiting():
+                self._drop_waiting()
+                self.transport.abort()
+                return
             cycle = getattr(self, "cycle", None)
             if counts_headers and self._unfinished > MAX_HEADER_BYTES:
                 transport = self.transport
@@ -1670,8 +1688,47 @@ def header_deadline_protocol(timeout_s: float) -> Any:
             elif self._header_timer is None:
                 self._arm_header_timer()
 
+        def _too_many_waiting(self) -> bool:
+            waiting = getattr(self, "pipeline", None)
+            if waiting is not None:
+                return len(waiting) > MAX_PIPELINED
+            # The h11 parser keeps them as unread bytes, which exist only while an answer is being made.
+            conn, cycle = getattr(self, "conn", None), getattr(self, "cycle", None)
+            if conn is None or cycle is None or cycle.response_complete:
+                return False
+            return bool(conn.trailing_data[0].count(b"\r\n\r\n") > MAX_PIPELINED)
+
+        def _drop_waiting(self) -> None:
+            waiting = getattr(self, "pipeline", None)
+            if waiting is not None:
+                waiting.clear()
+
+        def pause_writing(self) -> None:
+            super().pause_writing()
+            if self._write_timer is None:
+                self._write_timer = asyncio.get_running_loop().call_later(
+                    WRITE_STALL_S, self._write_stalled
+                )
+
+        def resume_writing(self) -> None:
+            self._disarm_write_timer()
+            super().resume_writing()
+
+        def _disarm_write_timer(self) -> None:
+            if self._write_timer is not None:
+                self._write_timer.cancel()
+                self._write_timer = None
+
+        def _write_stalled(self) -> None:
+            self._write_timer = None
+            transport = getattr(self, "transport", None)
+            if transport is not None:
+                transport.abort()  # close() would wait for the unread bytes
+
         def connection_lost(self, exc: Exception | None) -> None:
             self._disarm_header_timer()
+            self._disarm_write_timer()
+            self._drop_waiting()  # nobody is left to answer
             super().connection_lost(exc)
 
         if counts_headers:

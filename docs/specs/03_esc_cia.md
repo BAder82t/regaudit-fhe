@@ -35,7 +35,7 @@ does not produce a concordance audit primitive.
 
 ## Output
 
-`CIndexReport(concordant_pairs, comparable_pairs, c_index)`
+`CIndexReport(concordant_pairs, comparable_pairs, c_index, estimator)`. The circuit computes a stand-in for the C-index that is pulled towards 0.5. `regaudit_fhe.audit_concordance` computes the exact index and does not use this circuit.
 
 The encrypted boundary returns the concordant and comparable counts;
 the ratio is computed plaintext-side after decryption to keep the

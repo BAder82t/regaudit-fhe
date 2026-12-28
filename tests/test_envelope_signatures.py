@@ -16,7 +16,12 @@ import regaudit_fhe as rf
 
 def _sample_report() -> rf.FairnessReport:
     y = np.array([1.0, 0.0, 1.0, 0.0])
-    return rf.audit_fairness(y, y, y, 1.0 - y)
+    return rf.audit_fairness(
+        y,
+        np.array([1.0, 0.0, 1.0, 1.0]),
+        np.array([1.0, 1.0, 0.0, 0.0]),
+        np.array([0.0, 0.0, 1.0, 1.0]),
+    )
 
 
 def test_envelope_carries_full_security_block() -> None:

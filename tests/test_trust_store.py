@@ -30,7 +30,7 @@ def _make_envelope(*, key_id: str = "k1") -> tuple[rf.AuditEnvelope, str]:
     signer = rf.Signer.generate(issuer="acme", key_id=key_id)
     report = rf.audit_fairness(
         np.array([1.0, 0.0, 1.0, 0.0]),
-        np.array([1.0, 0.0, 0.0, 0.0]),
+        np.array([1.0, 0.0, 1.0, 1.0]),
         np.array([1.0, 1.0, 0.0, 0.0]),
         np.array([0.0, 0.0, 1.0, 1.0]),
     )

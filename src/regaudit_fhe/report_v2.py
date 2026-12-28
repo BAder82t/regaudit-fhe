@@ -51,8 +51,8 @@ from .reports import (
     KeyProvider,
     ParameterSet,
     _to_jsonable,
-    report_to_dict,
     sha256_hex,
+    signable_result,
 )
 from .schemas import PRIMITIVES
 
@@ -484,7 +484,7 @@ def envelope_v2(
         "parameter_set": params.to_dict(),
         "parameter_set_hash": params.hash(),
         "regulations": regs,
-        "result": report_to_dict(report),
+        "result": signable_result(primitive, report),
         "input_commitments": [dict(c) for c in (input_commitments or [])],
         "depth_budget": {"declared": 6, "consumed": int(depth_consumed)},
         "issued_at": when,

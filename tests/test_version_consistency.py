@@ -46,7 +46,10 @@ def test_new_envelopes_carry_the_library_version():
     import numpy as np
 
     report = rf.audit_fairness(
-        np.array([1.0, 0.0]), np.array([1.0, 0.0]), np.array([1.0, 0.0]), np.array([0.0, 1.0])
+        np.array([1.0, 0.0, 1.0, 0.0]),
+        np.array([1.0, 0.0, 1.0, 1.0]),
+        np.array([1.0, 1.0, 0.0, 0.0]),
+        np.array([0.0, 0.0, 1.0, 1.0]),
     )
     assert rf.envelope("fairness", report).algorithm_version == rf.__version__
 

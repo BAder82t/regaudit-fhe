@@ -433,5 +433,15 @@ class TrustStore:
 
     def as_legacy_dict(self) -> dict[str, str]:
         """Render as the ``trusted_keys`` mapping accepted by
-        :func:`regaudit_fhe.verify_envelope` and :func:`verify_receipt`."""
-        return dict(self.keys)
+        :func:`regaudit_fhe.verify_envelope` and :func:`verify_receipt`.
+
+        That mapping cannot say that a key is revoked, compromised or retired, so such keys are left out and their reports are
+        refused. The same goes for a key with a parameter-set pin. It also cannot say which issuer name, primitives or
+        deployments a key is limited to: use the store itself for that."""
+        return {
+            key_id: pem
+            for key_id, pem in self.keys.items()
+            if key_id not in self.revoked
+            and key_id not in self.parameter_set_pins
+            and getattr(self.entry(key_id), "status", "active") == "active"
+        }

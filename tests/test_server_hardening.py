@@ -27,7 +27,7 @@ from regaudit_fhe.server import (
 
 VALID_FAIRNESS = {
     "y_true": [1, 0, 1, 0],
-    "y_pred": [1, 0, 0, 0],
+    "y_pred": [1, 0, 1, 1],
     "group_a": [1, 1, 0, 0],
     "group_b": [0, 0, 1, 1],
     "threshold": 0.1,

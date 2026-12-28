@@ -34,7 +34,7 @@ from regaudit_fhe.report_v2 import envelope_v2
 
 GOOD = {
     "y_true": [1, 0, 1, 0],
-    "y_pred": [1, 0, 0, 0],
+    "y_pred": [1, 0, 1, 1],
     "group_a": [1, 1, 0, 0],
     "group_b": [0, 0, 1, 1],
 }

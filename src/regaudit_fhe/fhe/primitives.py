@@ -35,9 +35,25 @@ from typing import Any
 import numpy as np
 
 from .._slot import pad_pow2
+from .._validation import (
+    assert_at_least_one_member,
+    assert_binary,
+    assert_distribution,
+    assert_finite,
+    assert_in_range,
+    assert_nonempty,
+    assert_same_length,
+    assert_vector,
+)
 from ..ecmd_jps import DisagreementReport
 from ..ecp_qssp import ConformalReport
-from ..egf_imss import FairnessReport
+from ..egf_imss import (
+    FairnessReport,
+    UndefinedFairnessMetric,
+    _check_on_undefined,
+    _undefined_from_masks,
+    resolve_undefined,
+)
 from ..esc_cia import CIndexReport
 from ..etk_fpa_hbc import ProvenanceReport, bucket_masks, hash_to_buckets
 from ..ew1_cdsf import DriftReport, w1_oracle
@@ -119,7 +135,33 @@ def fairness_encrypted(
     group_a: np.ndarray,
     group_b: np.ndarray,
     threshold: float = 0.1,
+    on_undefined: str = "error",
 ) -> FairnessReport:
+    for _name, _value in (
+        ("y_true", y_true),
+        ("y_pred", y_pred),
+        ("group_a", group_a),
+        ("group_b", group_b),
+    ):
+        assert_vector(_name, _value)
+    assert_nonempty("y_true", y_true)
+    y_true = assert_binary("y_true", y_true)
+    y_pred = assert_binary("y_pred", y_pred)
+    group_a = assert_binary("group_a", group_a)
+    group_b = assert_binary("group_b", group_b)
+    assert_same_length(
+        ("y_true", y_true), ("y_pred", y_pred), ("group_a", group_a), ("group_b", group_b)
+    )
+    assert_at_least_one_member("group_a", group_a)
+    assert_at_least_one_member("group_b", group_b)
+    assert_in_range("threshold", threshold, low=0.0, high=1.0)
+    # The denominators are group and label counts that the circuit already treats as public to its caller (it encodes
+    # their reciprocals as plaintext scalars). The check therefore uses nothing the circuit does not, and the refusal
+    # happens before any ciphertext work. It names rates, not counts.
+    _check_on_undefined(on_undefined)
+    undefined = _undefined_from_masks(y_true, y_pred, group_a, group_b)
+    if undefined and on_undefined == "error":
+        raise UndefinedFairnessMetric(undefined)
     SV, _sign_poly = _resolve_backend(ctx)
     y_true_p = pad_pow2(y_true)
     y_pred_p = pad_pow2(y_pred)
@@ -153,12 +195,21 @@ def fairness_encrypted(
 
     breached = max(abs(dp_val), abs(eo_val), abs(pp_val)) > threshold
     _record_depth("fairness", dp, eo, pp)
+    if undefined:
+        return resolve_undefined(dp_val, eo_val, pp_val, undefined, threshold, on_undefined)
     return FairnessReport(dp_val, eo_val, pp_val, breached)
 
 
 def topk_provenance_encrypted(
     ctx: CKKSContext, attributions: np.ndarray, row_ids: np.ndarray, n_buckets: int, k: int
 ) -> ProvenanceReport:
+    attributions = assert_finite("attributions", assert_nonempty("attributions", attributions))
+    row_ids = np.asarray(assert_nonempty("row_ids", row_ids))
+    assert_same_length(("attributions", attributions), ("row_ids", row_ids))
+    if n_buckets < 1:
+        raise ValueError(f"n_buckets must be ≥ 1; got {n_buckets}")
+    if k < 1 or k > n_buckets:
+        raise ValueError(f"k must be in [1, n_buckets]; got k={k}, n_buckets={n_buckets}")
     SV, _sign_poly = _resolve_backend(ctx)
     n_slots = max(pad_pow2(attributions).shape[0], n_buckets)
     bucket_ids = hash_to_buckets(row_ids, n_buckets)
@@ -252,6 +303,12 @@ def c_index_encrypted(
       - sgn_risk × sgn_time × event: 6 levels.
       Total: 6.
     """
+    for _name, _value in (("risk", risk), ("time", time), ("event", event)):
+        assert_vector(_name, _value)
+    risk = assert_finite("risk", assert_nonempty("risk", risk))
+    time = assert_finite("time", assert_nonempty("time", time))
+    event = assert_binary("event", event)
+    assert_same_length(("risk", risk), ("time", time), ("event", event))
     n = len(risk)
     if n < 2:
         return CIndexReport(0.0, 0.0, 0.5)
@@ -360,6 +417,12 @@ def conformal_encrypted(
         treats the ``mul_scalar`` summands as depth-free).
       Total: 4 levels.
     """
+    scores = assert_finite("scores", assert_nonempty("scores", scores))
+    quantiles = assert_finite("quantiles", assert_nonempty("quantiles", quantiles))
+    if scores.shape != quantiles.shape:
+        raise ValueError(f"shape mismatch: {scores.shape} vs {quantiles.shape}")
+    if score_range is not None and not (np.isfinite(score_range) and score_range > 0):
+        raise ValueError(f"score_range must be a positive finite number; got {score_range!r}")
     SV, sign_poly = _resolve_backend(ctx)
     n = pad_pow2(scores).shape[0]
     scores_padded = pad_pow2(scores)
@@ -390,6 +453,12 @@ def conformal_encrypted(
 def w1_encrypted(
     ctx: CKKSContext, p: np.ndarray, q: np.ndarray, drift_threshold: float = 0.005
 ) -> DriftReport:
+    p = assert_distribution("p", assert_nonempty("p", p))
+    q = assert_distribution("q", assert_nonempty("q", q))
+    if p.shape != q.shape:
+        raise ValueError(f"shape mismatch: {p.shape} vs {q.shape}")
+    if not np.isfinite(drift_threshold) or drift_threshold < 0:
+        raise ValueError(f"drift_threshold must be finite and non-negative; got {drift_threshold}")
     SV, _sign_poly = _resolve_backend(ctx)
     p_padded = pad_pow2(p / max(float(np.sum(p)), 1e-12))
     q_padded = pad_pow2(q / max(float(np.sum(q)), 1e-12))
@@ -431,6 +500,14 @@ def disagreement_encrypted(
 
     Per-row test-input data never leaves the encrypted domain.
     """
+    if not np.isfinite(threshold) or threshold < 0:
+        raise ValueError(f"threshold must be finite and non-negative; got {threshold}")
+    for i, c in enumerate(model_polynomials):
+        if len(c) != 4:
+            raise ValueError(
+                f"each surrogate must be a deg-3 poly (4 coefficients); model {i} has {len(c)}"
+            )
+        assert_finite(f"model_polynomials[{i}]", c)
     M = len(model_polynomials)
     if M < 3:
         raise ValueError("requires M >= 3 model versions")

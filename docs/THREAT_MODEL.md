@@ -154,6 +154,12 @@ chooses to publish or not).
 
 ### 3.3 audit_concordance (ESC-CIA)
 
+`audit_concordance`, the command line and the HTTP server compute Harrell's C-index exactly, on plain data. The rest of
+this section is about the experimental encrypted function `c_index_encrypted`. It computes a stand-in that is pulled
+towards 0.5: a perfect ranking of 100 rows gives about 0.66 instead of 1. A result says which one it holds in `estimator`:
+`harrell-exact.v1` or `harrell-surrogate.sign-poly-d3.v1`. A result without `estimator` comes from an older version and
+holds the stand-in.
+
 | Value                         | Encrypted? | Public? | Why acceptable?                                                     |
 | ----------------------------- | ---------- | ------- | ------------------------------------------------------------------- |
 | `risk[i]`                     | yes        | no      | Per-patient risk score; PHI-equivalent.                             |

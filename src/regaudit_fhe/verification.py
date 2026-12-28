@@ -36,6 +36,7 @@ from ._provenance import CONTRADICTION, UNVERIFIABLE, pin_matches
 from ._provenance import check_provenance as _check_provenance
 from ._time import parse_rfc3339
 from .canonical import CanonicalError, decode_canonical_b64
+from .esc_cia import ESTIMATOR_EXACT
 from .replay import SCOPE_LOCAL_PERSISTENT, ReplayCache
 from .report_v2 import AuditEnvelopeV2
 from .reports import AuditEnvelope, canonical_json, sha256_hex, verify_signature
@@ -458,6 +459,11 @@ def verify(env: AuditEnvelope | AuditEnvelopeV2, policy: VerificationPolicy) -> 
             block("PROVENANCE_CONTRADICTION")
         elif prov_status == UNVERIFIABLE:
             note("PROVENANCE_UNVERIFIABLE")
+    if isinstance(env, AuditEnvelope | AuditEnvelopeV2) and env.primitive == "concordance":
+        result = env.result
+        if not (isinstance(result, dict) and result.get("estimator") == ESTIMATOR_EXACT):
+            # Older versions signed a surrogate of Harrell's C-index under the name ``c_index``, far too close to 0.5.
+            note("CONCORDANCE_NOT_EXACT")
 
     base: dict[str, Any] = {
         "policy_id": policy.policy_id,

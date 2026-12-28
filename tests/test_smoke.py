@@ -26,7 +26,7 @@ def test_version_and_modules():
 def test_audit_aliases_resolve():
     assert rf.audit_fairness is rf.fairness_circuit_d6
     assert rf.audit_provenance is rf.topk_provenance_circuit_d6
-    assert rf.audit_concordance is rf.c_index_circuit_d6
+    assert rf.audit_concordance is rf.harrell_c_index
     assert rf.audit_calibration is rf.conformal_circuit_d6
     assert rf.audit_drift is rf.w1_circuit_d6
     assert rf.audit_disagreement is rf.disagreement_circuit_d6
@@ -44,8 +44,8 @@ def test_egf_imss_disparity_zero_when_groups_match():
 
 
 def test_egf_imss_detects_disparity():
-    y_true = np.array([1, 1, 1, 1, 0, 0, 0, 0], dtype=float)
-    y_pred = np.array([1, 1, 1, 1, 0, 0, 1, 1], dtype=float)
+    y_true = np.array([1, 1, 1, 1, 1, 1, 0, 0], dtype=float)
+    y_pred = np.array([1, 1, 1, 1, 1, 0, 1, 1], dtype=float)
     group_a = np.array([1, 1, 1, 1, 0, 0, 0, 0], dtype=float)
     group_b = 1.0 - group_a
     report = rf.audit_fairness(y_true, y_pred, group_a, group_b, threshold=0.1)
@@ -162,10 +162,10 @@ def test_envelope_carries_correct_regulations_per_primitive():
         (
             "fairness",
             rf.audit_fairness(
-                np.array([1.0, 0.0]),
-                np.array([1.0, 0.0]),
-                np.array([1.0, 0.0]),
-                np.array([0.0, 1.0]),
+                np.array([1.0, 0.0, 1.0, 0.0]),
+                np.array([1.0, 0.0, 1.0, 1.0]),
+                np.array([1.0, 1.0, 0.0, 0.0]),
+                np.array([0.0, 0.0, 1.0, 1.0]),
             ),
         ),
         ("drift", rf.audit_drift(np.array([1.0, 2.0]), np.array([1.0, 2.0]))),
@@ -180,7 +180,12 @@ def test_depth_budget_respected_on_all_primitives():
     """Each primitive's circuit must complete without raising
     DepthBudgetExceeded (the SlotVec constructor enforces this)."""
     y = np.array([1.0, 0.0, 1.0, 0.0])
-    rf.audit_fairness(y, y, y, 1.0 - y)
+    rf.audit_fairness(
+        y,
+        np.array([1.0, 0.0, 1.0, 1.0]),
+        np.array([1.0, 1.0, 0.0, 0.0]),
+        np.array([0.0, 0.0, 1.0, 1.0]),
+    )
 
     rf.audit_provenance(np.abs(RNG.standard_normal(16)), np.arange(16), n_buckets=4, k=2)
 

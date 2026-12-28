@@ -70,6 +70,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 
 from ._time import parse_rfc3339
 from .canonical import decode_canonical_b64
+from .schemas import PRIMITIVES
 from .trust import TrustStore
 
 SCHEMA_VERSION: str = "regaudit-fhe.report.v1"
@@ -136,6 +137,27 @@ def report_to_dict(report: Any) -> dict[str, Any]:
     else:
         raw = dict(report)
     return {k: _to_jsonable(v) for k, v in raw.items()}
+
+
+def signable_result(primitive: str, report: Any) -> dict[str, Any]:
+    """``report_to_dict``, but a fairness result with an undefined rate is refused.
+
+    ``on_undefined="indeterminate"`` gives ``None`` for such a rate. The published result schema requires numbers, so a
+    verifier that checks it would refuse the signed report."""
+    result = report_to_dict(report)
+    if primitive == "fairness" and any(
+        name in result and result[name] is None for name in _FAIRNESS_NUMBERS
+    ):
+        raise ValueError("a fairness result with an undefined rate cannot be signed")
+    return result
+
+
+_FAIRNESS_NUMBERS = (
+    "demographic_parity_diff",
+    "equal_opportunity_diff",
+    "predictive_parity_diff",
+    "threshold_breached",
+)
 
 
 def canonical_json(payload: Mapping[str, Any]) -> bytes:
@@ -585,7 +607,7 @@ def envelope(
         signer = Signer.generate(issuer=issuer)
 
     issued = _dt.datetime.now(_dt.timezone.utc).isoformat()
-    result_dict: dict[str, Any] = report_to_dict(report)
+    result_dict: dict[str, Any] = signable_result(primitive, report)
     commitments_list: list[dict[str, str]] = [dict(c) for c in (input_commitments or [])]
     # "declared" is the circuit-wide ceiling (MAX_DEPTH), not the per-primitive
     # DECLARED_DEPTH; "consumed" is the observed depth for this call.
@@ -748,6 +770,10 @@ def _timestamp_status(
         return TS_FAILED
 
 
+# How far ahead of this machine's clock an issue time may be, as in the shared engine's default.
+_FUTURE_ALLOWANCE = _dt.timedelta(minutes=5)
+
+
 def _v1_entry_scope_ok(entry: Any, env: AuditEnvelope) -> bool:
     """Whether a v1 report is within the scope registered for its key."""
     if entry is None:
@@ -756,13 +782,20 @@ def _v1_entry_scope_ok(entry: Any, env: AuditEnvelope) -> bool:
         return False
     if entry.deployments is not None:  # v1 carries no deployment_id, so it cannot match
         return False
+    if entry.primitives is None and env.primitive not in PRIMITIVES:
+        return False
     if entry.primitives is not None and (
         not isinstance(env.primitive, str) or env.primitive not in entry.primitives
     ):
         return False
     if entry.not_before is not None:
         try:
-            if parse_rfc3339(env.issued_at) < entry.not_before:
+            issued = parse_rfc3339(env.issued_at)
+            # The signer writes this date. One in the future would get past the start date of the key.
+            if (
+                issued < entry.not_before
+                or issued > _dt.datetime.now(_dt.timezone.utc) + _FUTURE_ALLOWANCE
+            ):
                 return False
         except ValueError:
             return False
@@ -802,9 +835,10 @@ def verify_envelope(
     ``tsa_verifier`` takes ``(body_bytes, token_bytes)`` and returns whether
     the RFC 3161 token verifies against the deployer's TSA root. Without it
     an attached timestamp is ``UNVERIFIED`` (``timestamp_valid`` is False).
-    ``require_verified_timestamp`` makes anything other than ``VERIFIED`` or
-    ``ABSENT`` fail the trust decision. A verified timestamp never overrides
-    revocation.
+    ``require_verified_timestamp`` makes anything other than ``VERIFIED`` fail
+    the trust decision, also a report without a timestamp: the timestamp is not
+    covered by the signature, so whoever handles the report can remove it. A
+    verified timestamp never overrides revocation.
     """
     store: TrustStore | None = trust_store
     keys: Mapping[str, str] | None = None
@@ -859,7 +893,9 @@ def verify_envelope(
 
     ts_status = _timestamp_status(env, body_bytes, tsa_verifier)
     ts_ok = ts_status in (TS_ABSENT, TS_VERIFIED)
-    ts_policy_ok = ts_ok if require_verified_timestamp else ts_status != TS_FAILED
+    ts_policy_ok = (
+        ts_status == TS_VERIFIED if require_verified_timestamp else ts_status != TS_FAILED
+    )
 
     integrity_ok = sha_ok and sig_ok
     if has_trust_material:
@@ -904,7 +940,7 @@ def verify_envelope_or_raise(
     A ``TrustStore`` is required: this function never silently accepts
     self-asserted issuers. Callers that genuinely want the legacy weak
     path should call :func:`verify_envelope` or :func:`verify_receipt`
-    directly. With ``require_verified_timestamp`` an attached timestamp that
+    directly. With ``require_verified_timestamp`` a missing timestamp or one that
     no ``tsa_verifier`` validated raises ``TimestampUnverified``; a timestamp
     that fails validation always raises ``TimestampInvalid``.
     """
@@ -964,10 +1000,14 @@ def verify_envelope_or_raise(
         raise TimestampInvalid(
             "RFC 3161 timestamp token failed validation against the deployer's TSA root"
         )
-    if require_verified_timestamp and outcome.timestamp_status == TS_UNVERIFIED:
+    if require_verified_timestamp and outcome.timestamp_status != TS_VERIFIED:
         raise TimestampUnverified(
-            "a timestamp is attached but no tsa_verifier validated it, and the "
-            "policy requires verified timestamp evidence"
+            "the policy requires verified timestamp evidence, and the report has "
+            + (
+                "no timestamp"
+                if outcome.timestamp_status == TS_ABSENT
+                else "a timestamp that no tsa_verifier validated"
+            )
         )
     return outcome
 

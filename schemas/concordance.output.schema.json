@@ -8,6 +8,9 @@
   "properties": {
     "concordant_pairs": {"type": "number", "minimum": 0},
     "comparable_pairs": {"type": "number", "minimum": 0},
-    "c_index":          {"type": "number", "minimum": 0, "maximum": 1}
+    "c_index":          {"type": "number", "minimum": 0, "maximum": 1,
+                         "description": "The value of the estimator named in `estimator`. Without `estimator` (reports of older versions) it is the polynomial-sign surrogate, not Harrell's C-index."},
+    "estimator":        {"type": "string", "enum": ["harrell-surrogate.sign-poly-d3.v1", "harrell-exact.v1"],
+                         "description": "Which statistic `c_index` holds. The audit on plain data gives the exact index, and the encrypted circuits the surrogate. The signer's statement, not checked by a verifier."}
   }
 }

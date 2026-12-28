@@ -578,10 +578,10 @@ report is distinguishable from a forgery.
 `TRUST_STORE_ROLLBACK`, `TRUST_STORE_FORK`, `TRUST_STORE_FRESHNESS_UNPROVEN`,
 `TRUST_ANCHOR_MISSING`, `REPLAY_STATE_UNAVAILABLE`, `LEASE_EXPIRED`,
 `LEGACY_V1_FORMAT`, `SELF_SIGNED_NO_TRUST_MATERIAL`, `PROVENANCE_CONTRADICTION`,
-`PROVENANCE_UNVERIFIABLE`.
+`PROVENANCE_UNVERIFIABLE`, `CONCORDANCE_NOT_EXACT`.
 
-Of these, `CHRONOLOGY_UNAUTHENTICATED`, `LEGACY_V1_FORMAT` and
-`SELF_SIGNED_NO_TRUST_MATERIAL` are informational unless a policy also refuses on
+Of these, `CHRONOLOGY_UNAUTHENTICATED`, `LEGACY_V1_FORMAT`,
+`SELF_SIGNED_NO_TRUST_MATERIAL` and `CONCORDANCE_NOT_EXACT` are informational unless a policy also refuses on
 them; the result's `blocking_reasons` lists the codes that caused a refusal. The
 `TRUST_STORE_*`, `TRUST_ANCHOR_MISSING` and `LEASE_EXPIRED` codes are reserved for
 the held O8 / reserve-commit work and are not emitted in Phase 3A.

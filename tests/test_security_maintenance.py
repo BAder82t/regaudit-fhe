@@ -21,7 +21,10 @@ ROOT = Path(__file__).resolve().parent.parent
 def _self_signed_envelope():
     signer = rf.Signer.generate(issuer="acme", key_id="k1")
     report = rf.audit_fairness(
-        np.array([1.0, 0.0]), np.array([1.0, 0.0]), np.array([1.0, 0.0]), np.array([0.0, 1.0])
+        np.array([1.0, 0.0, 1.0, 0.0]),
+        np.array([1.0, 0.0, 1.0, 1.0]),
+        np.array([1.0, 1.0, 0.0, 0.0]),
+        np.array([0.0, 0.0, 1.0, 1.0]),
     )
     return rf.envelope("fairness", report, signer=signer)
 
