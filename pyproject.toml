@@ -47,7 +47,7 @@ dev = [
   "httpx>=0.27",
   "hypothesis>=6.168.5",
   "psutil>=5",
-  "pdoc>=14",
+  "pdoc>=16.0.0",
   # build backend for tests/test_installed_distribution.py (builds the sdist and wheel offline)
   "setuptools>=70.1",
   "pyyaml>=6",    # tests/test_release_workflow.py reads the workflow files
