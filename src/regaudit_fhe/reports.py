@@ -74,7 +74,7 @@ from .schemas import PRIMITIVES
 from .trust import TrustStore
 
 SCHEMA_VERSION: str = "regaudit-fhe.report.v1"
-LIB_VERSION: str = "0.2.2"
+LIB_VERSION: str = "0.2.3"
 SIGNATURE_ALG: str = "Ed25519"
 
 
