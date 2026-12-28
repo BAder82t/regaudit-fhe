@@ -518,6 +518,7 @@ def disagreement_encrypted(
     M = len(model_polynomials)
     if M < 3:
         raise ValueError("requires M >= 3 model versions")
+    test_input = assert_finite("test_input", assert_nonempty("test_input", test_input))
     SV, _sign_poly = _resolve_backend(ctx)
     n = len(test_input)
 
