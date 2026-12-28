@@ -61,7 +61,7 @@ def main() -> int:
 
     report = rf.audit_fairness(
         np.array([1.0, 0.0, 1.0, 0.0]),
-        np.array([1.0, 0.0, 0.0, 0.0]),
+        np.array([1.0, 0.0, 1.0, 1.0]),
         np.array([1.0, 1.0, 0.0, 0.0]),
         np.array([0.0, 0.0, 1.0, 1.0]),
     )

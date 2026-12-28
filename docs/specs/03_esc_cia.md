@@ -1,7 +1,7 @@
 # ESC-CIA — Encrypted Survival-Curve Concordance (Harrell C-Index)
 
 **Module:** `regaudit_fhe.esc_cia`
-**Public API:** `regaudit_fhe.audit_concordance(...)`
+**Public API:** `regaudit_fhe.c_index_circuit_d6(...)` (plaintext model of the circuit) and `regaudit_fhe.fhe.c_index_encrypted(...)`. `regaudit_fhe.audit_concordance(...)` computes the exact index and does not use this circuit.
 **Depth budget:** 4 of 6 *(spec budget, plaintext model — not the observed encrypted depth; see README "Three different depth numbers")*
 **Author:** VaultBytes Innovations Ltd
 
@@ -11,7 +11,7 @@
 > the key and the plaintext inputs, and the command line and HTTP server run the plaintext
 > path only. Security statements below are properties assumed of CKKS at the stated
 > parameters. This repository does not measure or verify them. Where the code differs, the
-> code is what runs. The concordant and comparable counts come from a degree-3 sign polynomial and are approximations of the Harrell counts, not exact values.
+> code is what runs. The concordant and comparable counts come from a degree-3 sign polynomial and are approximations of the Harrell counts, not exact values. The C-index is pulled towards 0.5: a perfect ranking of 100 rows gives about 0.66.
 
 ## What it does
 
@@ -43,7 +43,7 @@ does not produce a concordance audit primitive.
 
 ## Output
 
-`CIndexReport(concordant_pairs, comparable_pairs, c_index)`
+`CIndexReport(concordant_pairs, comparable_pairs, c_index, estimator)`
 
 The encrypted boundary returns the concordant and comparable counts;
 the ratio is computed plaintext-side after decryption to keep the

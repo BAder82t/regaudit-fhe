@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Wrong results fixed
+
+- **`audit concordance` now gives the exact C-index.** The command line, the HTTP server and `audit_concordance` used a smooth
+  stand-in for the sign function, which pulled every result towards 0.5. A perfect ranking of 100 rows was reported as 0.66
+  instead of 1, and a good and a mediocre model looked alike. **All published versions have this problem, so compute earlier
+  results again.** They now compute Harrell's C-index exactly. This also counts a pair with an event and a censoring at the same time.
+  - Results have a new member `estimator`: `harrell-exact.v1`, or `harrell-surrogate.sign-poly-d3.v1` for the encrypted
+    function and `c_index_circuit_d6`, which still compute the stand-in. Copies of `concordance.output.schema.json` from
+    older versions refuse the new member, so update yours.
+  - Verification gives the informational code `CONCORDANCE_NOT_EXACT` for a concordance report without the exact value. The verdict does not change.
+  - The stand-in no longer depends on the padding. It was off by up to 0.1 more if the number of rows was not a power of two.
+- **`audit fairness` refuses a rate that is undefined.** If a group had no positive labels, or none predicted, the missing
+  rate was taken as 0. This could report a breach that did not exist, or no breach where nothing was measured. All published versions
+  have this problem. The input is now refused with exit code 2 or HTTP 422, and the message names the rate. In Python, `on_undefined="indeterminate"`
+  returns `None` instead.
+- **Differential privacy:** `gaussian_sigma` adds enough noise for an epsilon above 1. Before, the real delta could be more than 100 times the
+  stated one, for example at epsilon 20 and delta 1e-9. For an epsilon up to 1 nothing changes.
+
 ### Security fixes
 
 - **Two verifier processes can share one replay file again without losing records.** Under a strict profile every use of the
@@ -42,6 +60,15 @@
   not take the client address from a header.
 - **The signing key file of the server gets the same checks**: the owner of `/`, and volumes that ignore file ownership. The message
   about open permissions says to make a new key if another account could have read it.
+
+- **`PrivacyAccountant` refuses a budget or a starting spend that is not a valid number.** A budget of NaN never ran out, and a
+  negative starting spend allowed more releases than the budget.
+- **A client can have at most 8 requests waiting on one connection.** The server closes the connection beyond that. A few hundred clients that sent many
+  requests and read no answer could block it, health checks included, without a key. All published versions have this problem.
+- **The development mode refuses requests from web pages of other hosts.** It has no authentication, so any page open in a browser on that machine could run audits.
+- **A `report.v1` that names `ai_run` is refused** with `PRIMITIVE_NOT_ALLOWED`. Nothing checked its content. This library never issues one.
+- **The encrypted functions refuse what the plaintext ones refuse**, such as labels other than 0 and 1. Drift, encrypted or not,
+  refuses a histogram with negative or no mass, and audit inputs must be one-dimensional.
 
 ### Added
 

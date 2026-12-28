@@ -122,9 +122,9 @@ def test_concordance_rejects_length_mismatch():
 
 @pytest.mark.parametrize("size", [3, 5, 7, 11, 13])
 def test_fairness_accepts_non_power_of_two(size):
-    rng = np.random.default_rng(0)
-    y_t = (rng.uniform(size=size) < 0.5).astype(float)
-    y_p = (rng.uniform(size=size) < 0.5).astype(float)
+    y_t = np.ones(size)  # every group has positives
+    y_p = np.ones(size)
+    y_p[-1] = 0.0  # one negative prediction; every group still predicts a positive
     g_a = (np.arange(size) < size // 2).astype(float)
     if g_a.sum() == 0 or g_a.sum() == size:
         pytest.skip("group degeneracy at this size")
@@ -167,12 +167,13 @@ def test_all_positive_labels_does_not_crash_fairness():
     assert isinstance(rep.demographic_parity_diff, float)
 
 
-def test_all_negative_labels_does_not_crash_fairness():
+def test_all_negative_labels_is_refused_as_undefined_not_reported_as_zero():
+    """No group has a positive label, so no true-positive rate exists. It used to be reported as 0."""
     y_t = np.zeros(8)
     y_p = np.zeros(8)
     g = np.array([1, 1, 1, 1, 0, 0, 0, 0], dtype=float)
-    rep = rf.audit_fairness(y_t, y_p, g, 1.0 - g)
-    assert isinstance(rep.demographic_parity_diff, float)
+    with pytest.raises(rf.egf_imss.UndefinedFairnessMetric):
+        rf.audit_fairness(y_t, y_p, g, 1.0 - g)
 
 
 # --------------------------------------------------------------------------
@@ -181,15 +182,15 @@ def test_all_negative_labels_does_not_crash_fairness():
 
 
 def test_fairness_threshold_zero_always_breaches_when_any_disparity():
-    y_t = np.array([1.0, 1.0, 0.0, 0.0])
-    y_p = np.array([1.0, 0.0, 0.0, 0.0])
+    y_t = np.array([1.0, 0.0, 1.0, 0.0])
+    y_p = np.array([1.0, 0.0, 1.0, 1.0])
     g = np.array([1.0, 1.0, 0.0, 0.0])
     rep = rf.audit_fairness(y_t, y_p, g, 1.0 - g, threshold=0.0)
     assert rep.threshold_breached is True
 
 
 def test_fairness_threshold_one_never_breaches():
-    y_t = np.array([1.0, 1.0, 0.0, 0.0])
+    y_t = np.array([1.0, 0.0, 1.0, 0.0])
     y_p = np.array([1.0, 0.0, 0.0, 1.0])
     g = np.array([1.0, 1.0, 0.0, 0.0])
     rep = rf.audit_fairness(y_t, y_p, g, 1.0 - g, threshold=1.0)

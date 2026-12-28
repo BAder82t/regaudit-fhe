@@ -53,7 +53,7 @@ def _client(config: ServerConfig, *, base_url: str = LOOPBACK) -> TestClient:
 def _signed_env(signer: rf.Signer) -> dict:
     report = rf.audit_fairness(
         np.array([1.0, 0.0, 1.0, 0.0]),
-        np.array([1.0, 0.0, 0.0, 0.0]),
+        np.array([1.0, 0.0, 1.0, 1.0]),
         np.array([1.0, 1.0, 0.0, 0.0]),
         np.array([0.0, 0.0, 1.0, 1.0]),
     )
@@ -126,7 +126,7 @@ def test_verify_tampered_envelope_is_invalid(signer):
 def _v2_env(signer: rf.Signer, **kw) -> rf.report_v2.AuditEnvelopeV2:
     report = rf.audit_fairness(
         np.array([1.0, 0.0, 1.0, 0.0]),
-        np.array([1.0, 0.0, 0.0, 0.0]),
+        np.array([1.0, 0.0, 1.0, 1.0]),
         np.array([1.0, 1.0, 0.0, 0.0]),
         np.array([0.0, 0.0, 1.0, 1.0]),
     )
@@ -172,7 +172,10 @@ def test_verify_requires_verified_timestamp_when_configured(signer):
 def test_v1_timestamp_never_satisfies_a_required_timestamp_policy(signer):
     tsa = rf.TimestampAuthority(issuer="t", sign_callable=lambda b: b"tok")
     report = rf.audit_fairness(
-        np.array([1.0, 0.0]), np.array([1.0, 0.0]), np.array([1.0, 0.0]), np.array([0.0, 1.0])
+        np.array([1.0, 0.0, 1.0, 0.0]),
+        np.array([1.0, 0.0, 1.0, 1.0]),
+        np.array([1.0, 1.0, 0.0, 0.0]),
+        np.array([0.0, 0.0, 1.0, 1.0]),
     )
     v1 = rf.envelope("fairness", report, signer=signer, timestamp_authority=tsa).to_dict()
     client = _client(

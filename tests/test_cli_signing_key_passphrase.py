@@ -24,7 +24,7 @@ from regaudit_fhe.cli import main
 PASSPHRASE = "correct horse battery staple 7"
 ENV = "REGAUDIT_TEST_KEY_PASSPHRASE"
 FAIRNESS_INPUT = {
-    "y_true": [1.0, 0.0, 0.0, 0.0],
+    "y_true": [1.0, 0.0, 1.0, 0.0],
     "y_pred": [1.0, 0.0, 1.0, 0.0],
     "group_a": [1.0, 1.0, 0.0, 0.0],
     "group_b": [0.0, 0.0, 1.0, 1.0],

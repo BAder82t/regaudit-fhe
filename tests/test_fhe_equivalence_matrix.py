@@ -144,7 +144,7 @@ def _fairness_inputs() -> dict[str, Any]:
 
 def _fairness_breach_inputs() -> dict[str, Any]:
     """Construct y_pred with disparity exactly at the threshold."""
-    y_true = np.array([1, 1, 1, 1, 0, 0, 0, 0], dtype=float)
+    y_true = np.array([1, 1, 1, 1, 1, 1, 0, 0], dtype=float)
     y_pred = np.array([1, 1, 1, 0, 1, 0, 0, 0], dtype=float)
     g_a = np.array([1, 1, 1, 1, 0, 0, 0, 0], dtype=float)
     return {

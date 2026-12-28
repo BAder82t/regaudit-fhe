@@ -171,6 +171,18 @@ SECURITY_GATE_MODULES: dict[str, dict[str, object]] = {
         "min_tests": 114,
         "why": "server signing key: permission, startup refusals, no fallback key, no secret in output",
     },
+    "tests/test_misuse_refusals.py": {
+        "min_tests": 18,
+        "why": "requests sent ahead, web pages in development mode, ai_run in report.v1",
+    },
+    "tests/test_concordance_semantics.py": {
+        "min_tests": 144,
+        "why": "a signed C-index is exact, or says that it is not",
+    },
+    "tests/test_dp_review.py": {
+        "min_tests": 133,
+        "why": "Gaussian noise meets its stated delta, privacy budgets cannot be unlimited",
+    },
     "tests/test_server_hardening.py": {
         "min_tests": 42,
         "why": "HTTP verify and server trust paths",
@@ -561,6 +573,7 @@ SCOPES: dict[str, dict[str, object]] = {
             "tests/test_response_mode.py": "needs the server extra (fastapi, uvicorn), which a [dev] install lacks",
             "tests/test_revocation_public_gate.py": "needs the server extra (fastapi, uvicorn), which a [dev] install lacks",
             "tests/test_server_body_limits.py": "needs the server extra (fastapi, uvicorn), which a [dev] install lacks",
+            "tests/test_misuse_refusals.py": "needs the server extra (fastapi, uvicorn), which a [dev] install lacks",
             "tests/test_server_hardening.py": "needs the server extra (fastapi, uvicorn), which a [dev] install lacks",
             "tests/test_server_security_maintenance.py": "needs the server extra (fastapi, uvicorn), which a [dev] install lacks",
             "tests/test_server_signing.py": "needs the server extra (fastapi, uvicorn), which a [dev] install lacks",

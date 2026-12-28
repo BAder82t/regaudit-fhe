@@ -221,7 +221,7 @@ def test_a_report_of_another_primitive_is_refused():
         "fairness",
         rf.audit_fairness(
             np.array([1.0, 0.0, 1.0, 0.0]),
-            np.array([1.0, 0.0, 0.0, 0.0]),
+            np.array([1.0, 0.0, 1.0, 0.0]),
             np.array([1.0, 1.0, 0.0, 0.0]),
             np.array([0.0, 0.0, 1.0, 1.0]),
         ),

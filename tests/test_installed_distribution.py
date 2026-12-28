@@ -191,7 +191,7 @@ _SMOKE = textwrap.dedent(
 
     import numpy as np
     report = rf.audit_fairness(
-        np.array([1.0, 0.0, 1.0, 0.0]), np.array([1.0, 0.0, 0.0, 0.0]),
+        np.array([1.0, 0.0, 1.0, 0.0]), np.array([1.0, 0.0, 1.0, 1.0]),
         np.array([1.0, 1.0, 0.0, 0.0]), np.array([0.0, 0.0, 1.0, 1.0]),
     )
     signer = rf.Signer.generate(issuer="smoke", key_id="k1")

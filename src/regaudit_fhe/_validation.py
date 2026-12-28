@@ -34,6 +34,35 @@ def assert_finite(name: str, value: Any) -> np.ndarray:
     return arr
 
 
+def assert_vector(name: str, value: Any) -> Any:
+    """Reject anything that is not a one-dimensional array: a scalar, a column, a matrix.
+
+    A column or a matrix would otherwise be read row by row or flattened, which changes what the numbers mean. The value
+    is returned unchanged."""
+    ndim = np.ndim(value)
+    if ndim != 1:
+        raise ValueError(f"{name} must be a one-dimensional vector; got {ndim} dimension(s)")
+    return value
+
+
+def assert_distribution(name: str, value: Any) -> np.ndarray:
+    """Reject a histogram that cannot be a distribution: a negative entry, or no mass at all.
+
+    Drift divides by the total mass. A negative entry makes a cumulative distribution that is not monotone, and a zero
+    total is normalised by an arbitrary floor, so either would produce a distance that looks like a measurement.
+    """
+    arr = assert_finite(name, value)
+    if np.any(arr < 0):
+        raise ValueError(
+            f"{name} must not contain negative values; a histogram cannot have negative mass."
+        )
+    if float(np.sum(arr)) <= 0:
+        raise ValueError(
+            f"{name} has no mass (its entries sum to zero); drift is undefined for it."
+        )
+    return arr
+
+
 def assert_binary(name: str, value: Any) -> np.ndarray:
     """Reject vectors that are not strictly 0/1."""
     arr = assert_finite(name, value)

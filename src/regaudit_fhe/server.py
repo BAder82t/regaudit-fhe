@@ -107,6 +107,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any
+from urllib.parse import urlsplit
 
 try:
     from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
@@ -137,6 +138,7 @@ from ._server_signing import ServerSigner, SignerUnavailable, ready_signer, sign
 from ._verification_response import response_v2
 from .canonical import MAX_INPUT_BYTES, CanonicalError, loads_strict
 from .cli import SCHEMAS, _audit_dispatch, _run_primitive
+from .egf_imss import UndefinedFairnessMetric
 from .replay import ReplayCache, SqliteReplayCache
 from .report_v2 import AuditEnvelopeV2, EnvelopeFormatError, envelope_v2, parse_envelope_strict
 from .reports import KeyProvider, commitments_for
@@ -393,6 +395,24 @@ def check_dev_exposure(
     if origin is None or not _is_loopback_host(origin):
         return "original client is not loopback"
     return None
+
+
+def _is_foreign_page(headers: Mapping[str, str], allowed: Sequence[str]) -> bool:
+    """Whether a browser sent this for a page that is not from this machine.
+
+    Without authentication, any page open in a browser here could otherwise run audits. A browser states the page in
+    ``Origin`` with every POST, also when the page reached this server under a name of its own (DNS rebinding).
+    """
+    for origin in _header_lines(headers, "origin"):
+        if origin in allowed or "*" in allowed:
+            continue
+        try:
+            host = urlsplit(origin).hostname
+        except ValueError:
+            return True
+        if not host or not (host == "localhost" or _is_loopback_host(host)):  # "null" has none
+            return True
+    return False
 
 
 def _header_lines(headers: Mapping[str, str], name: str) -> list[str]:
@@ -1069,6 +1089,11 @@ def make_auth_dependency(
 
     def dependency(request: Request) -> Caller:
         if config.dev_mode:
+            if _is_foreign_page(request.headers, config.cors_origins):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="development mode refuses requests from web pages of other hosts",
+                )
             return Caller(key_id="dev", scopes=frozenset({SCOPE_ADMIN}))
         token = _extract_bearer(request)
         if not token:
@@ -1701,6 +1726,10 @@ def build_app(
             ) from exc
         except SchemaError as exc:
             raise HTTPException(422, _bounded_detail(str(exc))) from exc
+        except UndefinedFairnessMetric as exc:
+            # The message names the rates and the group fields, never a count or a value.
+            logger.warning("audit_input_rejected", extra={"error_type": type(exc).__name__})
+            raise HTTPException(422, str(exc)) from exc
         except (ValueError, OverflowError) as exc:
             # The primitives reject inputs the schema cannot express (for example arrays of unequal length).
             # Say so with a 422. The log carries a fixed message and the exception class only: the exception
@@ -1845,6 +1874,10 @@ MAX_HEADER_BYTES = 64 * 1024
 # enough connections nobody else is served.
 WRITE_STALL_S = 10.0
 
+# How many requests one connection may send ahead of their answers. uvicorn accepts any number and works through them, also
+# for a client that reads nothing, and only then is the limit above reached.
+MAX_PIPELINED = 8
+
 _HEADERS_TOO_LARGE = b"HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
 
 
@@ -1901,6 +1934,10 @@ def header_deadline_protocol(timeout_s: float) -> Any:
         def data_received(self, data: bytes) -> None:
             self._unfinished += len(data)
             super().data_received(data)
+            if self._too_many_waiting():
+                self._drop_waiting()
+                self.transport.abort()
+                return
             cycle = getattr(self, "cycle", None)
             if counts_headers and self._unfinished > MAX_HEADER_BYTES:
                 transport = self.transport
@@ -1913,6 +1950,21 @@ def header_deadline_protocol(timeout_s: float) -> Any:
                 self._disarm_header_timer()  # headers are complete, a request is in progress
             elif self._header_timer is None:
                 self._arm_header_timer()
+
+        def _too_many_waiting(self) -> bool:
+            waiting = getattr(self, "pipeline", None)
+            if waiting is not None:
+                return len(waiting) > MAX_PIPELINED
+            # The h11 parser keeps them as unread bytes, which exist only while an answer is being made.
+            conn, cycle = getattr(self, "conn", None), getattr(self, "cycle", None)
+            if conn is None or cycle is None or cycle.response_complete:
+                return False
+            return bool(conn.trailing_data[0].count(b"\r\n\r\n") > MAX_PIPELINED)
+
+        def _drop_waiting(self) -> None:
+            waiting = getattr(self, "pipeline", None)
+            if waiting is not None:
+                waiting.clear()
 
         def pause_writing(self) -> None:
             super().pause_writing()
@@ -1939,6 +1991,7 @@ def header_deadline_protocol(timeout_s: float) -> Any:
         def connection_lost(self, exc: Exception | None) -> None:
             self._disarm_header_timer()
             self._disarm_write_timer()
+            self._drop_waiting()  # nobody is left to answer
             super().connection_lost(exc)
 
         if counts_headers:

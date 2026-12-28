@@ -46,6 +46,7 @@ from .ai_run_v2 import (
     verify_statement_signature,
 )
 from .canonical import CanonicalError, decode_canonical_b64
+from .esc_cia import ESTIMATOR_EXACT
 from .replay import (
     SCOPE_LOCAL_PERSISTENT,
     TRUST_HISTORY_CEILING,
@@ -796,6 +797,11 @@ def verify(
             block("PROVENANCE_CONTRADICTION")
         elif prov_status == UNVERIFIABLE:
             note("PROVENANCE_UNVERIFIABLE")
+    if isinstance(env, AuditEnvelope | AuditEnvelopeV2) and env.primitive == "concordance":
+        result = env.result
+        if not (isinstance(result, dict) and result.get("estimator") == ESTIMATOR_EXACT):
+            # Older versions signed a surrogate of Harrell's C-index under the name ``c_index``, far too close to 0.5.
+            note("CONCORDANCE_NOT_EXACT")
 
     try:
         regulations = tuple(src.regulations)
@@ -886,7 +892,8 @@ def verify(
             (
                 isinstance(src.primitive, str)
                 and src.primitive in STATEMENT_PRIMITIVES
-                and (entry.primitives is None or src.primitive not in entry.primitives)
+                # Only a report.v2 or an ai_run v2 statement has its content checked. Nothing here issues a v1 one.
+                and (not v2 or entry.primitives is None or src.primitive not in entry.primitives)
             )
             or (
                 # A report.v2 with another name does not parse.

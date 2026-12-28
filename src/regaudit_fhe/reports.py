@@ -71,7 +71,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 
 from ._time import parse_rfc3339
 from .canonical import decode_canonical_b64
-from .schemas import PRIMITIVES
+from .schemas import PRIMITIVES, STATEMENT_PRIMITIVES
 from .trust import TrustStore
 
 SCHEMA_VERSION: str = "regaudit-fhe.report.v1"
@@ -142,6 +142,27 @@ def report_to_dict(report: Any) -> dict[str, Any]:
     else:
         raw = dict(report)
     return {k: _to_jsonable(v) for k, v in raw.items()}
+
+
+def signable_result(primitive: str, report: Any) -> dict[str, Any]:
+    """``report_to_dict``, but a fairness result with an undefined rate is refused.
+
+    ``on_undefined="indeterminate"`` gives ``None`` for such a rate. The published result schema requires numbers, so a
+    verifier that checks it would refuse the signed report."""
+    result = report_to_dict(report)
+    if primitive == "fairness" and any(
+        name in result and result[name] is None for name in _FAIRNESS_NUMBERS
+    ):
+        raise ValueError("a fairness result with an undefined rate cannot be signed")
+    return result
+
+
+_FAIRNESS_NUMBERS = (
+    "demographic_parity_diff",
+    "equal_opportunity_diff",
+    "predictive_parity_diff",
+    "threshold_breached",
+)
 
 
 def canonical_json(payload: Mapping[str, Any]) -> bytes:
@@ -674,7 +695,7 @@ def envelope(
         signer = Signer.generate(issuer=issuer)
 
     issued = _dt.datetime.now(_dt.timezone.utc).isoformat()
-    result_dict: dict[str, Any] = report_to_dict(report)
+    result_dict: dict[str, Any] = signable_result(primitive, report)
     commitments_list: list[dict[str, str]] = [dict(c) for c in (input_commitments or [])]
     # "declared" is the circuit-wide ceiling (MAX_DEPTH), not the per-primitive
     # DECLARED_DEPTH; "consumed" is the observed depth for this call.
@@ -854,7 +875,9 @@ def _v1_entry_scope_ok(entry: Any, env: AuditEnvelope) -> bool:
     if entry.deployments is not None:  # v1 carries no deployment_id, so it cannot match
         return False
     if entry.primitives is None and env.primitive not in PRIMITIVES:
-        return False  # as in the shared engine: ai_run, for one, must be named by the entry
+        return False  # as in the shared engine
+    if isinstance(env.primitive, str) and env.primitive in STATEMENT_PRIMITIVES:
+        return False  # as in the shared engine: nothing checks the content of a v1 statement
     if entry.primitives is not None and (
         not isinstance(env.primitive, str) or env.primitive not in entry.primitives
     ):

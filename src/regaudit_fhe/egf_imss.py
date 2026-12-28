@@ -23,15 +23,75 @@ from ._validation import (
     assert_in_range,
     assert_nonempty,
     assert_same_length,
+    assert_vector,
 )
 
 
 @dataclass
 class FairnessReport:
-    demographic_parity_diff: float
-    equal_opportunity_diff: float
-    predictive_parity_diff: float
-    threshold_breached: bool
+    """The three disparities and the breach flag.
+
+    With ``on_undefined="indeterminate"`` a disparity whose rate is undefined is ``None``, and ``threshold_breached`` is
+    ``True`` if a defined disparity already exceeds the threshold and ``None`` otherwise. Such a report is not a signed
+    result: its schema requires numbers, so it cannot be put in an envelope.
+    """
+
+    demographic_parity_diff: float | None
+    equal_opportunity_diff: float | None
+    predictive_parity_diff: float | None
+    threshold_breached: bool | None
+
+
+class UndefinedFairnessMetric(ValueError):
+    """A rate behind a fairness disparity has a zero denominator, so the disparity is undefined, not zero.
+
+    ``rates`` names them (for example ``"true_positive_rate:group_a"``). The message carries the names only, never counts.
+    It is a ``ValueError``, so the CLI and the HTTP server refuse it the way they refuse any inconsistent input.
+    """
+
+    def __init__(self, rates: tuple[str, ...]) -> None:
+        self.rates = rates
+        super().__init__(
+            "the fairness disparity is undefined because a rate has no denominator: "
+            + ", ".join(rates)
+            + " (a group with no positive labels has no true-positive rate, and a group that predicts no positives has no precision)"
+        )
+
+
+def _undefined_from_masks(
+    y_true: np.ndarray, y_pred: np.ndarray, group_a: np.ndarray, group_b: np.ndarray
+) -> tuple[str, ...]:
+    out: list[str] = []
+    for name, mask in (("group_a", group_a), ("group_b", group_b)):
+        if float(np.sum(y_true * mask)) == 0:
+            out.append(f"true_positive_rate:{name}")
+        if float(np.sum(y_pred * mask)) == 0:
+            out.append(f"precision:{name}")
+    return tuple(out)
+
+
+def _check_on_undefined(on_undefined: str) -> None:
+    if on_undefined not in ("error", "indeterminate"):
+        raise ValueError("on_undefined must be 'error' or 'indeterminate'")
+
+
+def resolve_undefined(
+    dp: float, eo: float, pp: float, undefined: tuple[str, ...], threshold: float, on_undefined: str
+) -> FairnessReport:
+    """Turn the three computed values and the undefined rates into a report, never reporting an undefined value as a number.
+
+    ``eo`` and ``pp`` are the values computed with the old zero-denominator floor; they are discarded when their rates are
+    undefined."""
+    if not undefined:
+        return FairnessReport(dp, eo, pp, max(abs(dp), abs(eo), abs(pp)) > threshold)
+    if on_undefined == "error":
+        raise UndefinedFairnessMetric(undefined)
+    eo_bad = any(r.startswith("true_positive_rate") for r in undefined)
+    pp_bad = any(r.startswith("precision") for r in undefined)
+    eo_v = None if eo_bad else eo
+    pp_v = None if pp_bad else pp
+    defined = [abs(v) for v in (dp, eo_v, pp_v) if v is not None]
+    return FairnessReport(dp, eo_v, pp_v, True if max(defined) > threshold else None)
 
 
 def _confusion_oracle(y_true: np.ndarray, y_pred: np.ndarray, mask: np.ndarray):
@@ -42,14 +102,50 @@ def _confusion_oracle(y_true: np.ndarray, y_pred: np.ndarray, mask: np.ndarray):
     return tp, fp, fn, tn
 
 
+def undefined_rates(
+    y_true: np.ndarray, y_pred: np.ndarray, group_a: np.ndarray, group_b: np.ndarray
+) -> tuple[str, ...]:
+    """Which of the rates behind the three differences are undefined for these inputs.
+
+    A rate is undefined when its denominator is zero: the true-positive rate of a group with no true positives, and the
+    precision of a group that predicts no positives. The audit floors such a denominator at 1, so the rate becomes 0 and
+    is then compared with the other group's real rate. The difference that results is an artefact of that convention,
+    not a measurement, and a breach flag raised by it should be read with that in mind. This function returns the names,
+    for example ``"true_positive_rate:group_a"``, and an empty tuple when every rate is defined. It does not change any
+    audit result.
+    """
+    y_true = assert_binary("y_true", y_true)
+    y_pred = assert_binary("y_pred", y_pred)
+    group_a = assert_binary("group_a", group_a)
+    group_b = assert_binary("group_b", group_b)
+    assert_same_length(
+        ("y_true", y_true), ("y_pred", y_pred), ("group_a", group_a), ("group_b", group_b)
+    )
+    return _undefined_from_masks(y_true, y_pred, group_a, group_b)
+
+
 def fairness_oracle(
     y_true: np.ndarray,
     y_pred: np.ndarray,
     group_a: np.ndarray,
     group_b: np.ndarray,
     threshold: float = 0.1,
+    on_undefined: str = "error",
 ) -> FairnessReport:
-    """Plaintext reference. Computes three disparity metrics between two groups."""
+    """Plaintext reference. Computes three disparity metrics between two groups.
+
+    A group with no members, a group with no positive labels (no true-positive rate) and a group that predicts no
+    positives (no precision) make a disparity undefined. An empty group is always refused. The other two raise
+    :class:`UndefinedFairnessMetric` unless ``on_undefined="indeterminate"``, which returns ``None`` for the affected
+    disparity. A rate is never reported as 0 because its denominator was 0."""
+    _check_on_undefined(on_undefined)
+    for _name, _value in (
+        ("y_true", y_true),
+        ("y_pred", y_pred),
+        ("group_a", group_a),
+        ("group_b", group_b),
+    ):
+        assert_vector(_name, _value)
     assert_nonempty("y_true", y_true)
     y_true = assert_binary("y_true", y_true)
     y_pred = assert_binary("y_pred", y_pred)
@@ -72,8 +168,8 @@ def fairness_oracle(
     dp = (tp_a + fp_a) / n_a - (tp_b + fp_b) / n_b
     eo = tp_a / pos_a - tp_b / pos_b
     pp = tp_a / pred_pos_a - tp_b / pred_pos_b
-    breached = max(abs(dp), abs(eo), abs(pp)) > threshold
-    return FairnessReport(dp, eo, pp, breached)
+    undefined = _undefined_from_masks(y_true, y_pred, group_a, group_b)
+    return resolve_undefined(dp, eo, pp, undefined, threshold, on_undefined)
 
 
 def fairness_circuit_d6(
@@ -82,8 +178,11 @@ def fairness_circuit_d6(
     group_a: np.ndarray,
     group_b: np.ndarray,
     threshold: float = 0.1,
+    on_undefined: str = "error",
 ) -> FairnessReport:
     """Depth-budgeted slot-vector circuit producing the same disparity report.
+
+    Undefined rates are handled as in :func:`fairness_oracle` (see :class:`UndefinedFairnessMetric`).
 
     Group cardinalities ``n_a``, ``n_b`` and label-positive counts ``pos_a``,
     ``pos_b`` are treated as auditor-public per the security model in the
@@ -98,6 +197,13 @@ def fairness_circuit_d6(
         - sign_poly_d3 threshold check: 2 levels.
       Total: 4 levels.
     """
+    for _name, _value in (
+        ("y_true", y_true),
+        ("y_pred", y_pred),
+        ("group_a", group_a),
+        ("group_b", group_b),
+    ):
+        assert_vector(_name, _value)
     assert_nonempty("y_true", y_true)
     y_true = assert_binary("y_true", y_true)
     y_pred = assert_binary("y_pred", y_pred)
@@ -109,6 +215,10 @@ def fairness_circuit_d6(
     assert_at_least_one_member("group_a", group_a)
     assert_at_least_one_member("group_b", group_b)
     assert_in_range("threshold", threshold, low=0.0, high=1.0)
+    _check_on_undefined(on_undefined)
+    undefined = _undefined_from_masks(y_true, y_pred, group_a, group_b)
+    if undefined and on_undefined == "error":
+        raise UndefinedFairnessMetric(undefined)
     y_t = SlotVec.encrypt(pad_pow2(y_true))
     y_p = SlotVec.encrypt(pad_pow2(y_pred))
     g_a = pad_pow2(group_a)
@@ -154,4 +264,6 @@ def fairness_circuit_d6(
         f"depth budget violated: dp={dp.depth} eo={eo.depth} pp={pp.depth} sign={breach_sign.depth}"
     )
 
+    if undefined:
+        return resolve_undefined(dp_val, eo_val, pp_val, undefined, threshold, on_undefined)
     return FairnessReport(dp_val, eo_val, pp_val, breached)
