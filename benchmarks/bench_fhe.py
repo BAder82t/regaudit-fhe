@@ -152,11 +152,15 @@ def _bench_fairness(ctx, ring_log2: int, reps: int, flip_trials: int,
 
     def near_threshold():
         n_ = 16
-        y_t = (RNG.uniform(size=n_) < 0.4).astype(float)
-        y_p = y_t.copy()
-        flip_idx = RNG.integers(0, n_)
-        y_p[flip_idx] = 1 - y_p[flip_idx]
-        ga = (RNG.uniform(size=n_) < 0.5).astype(float)
+        while True:
+            y_t = (RNG.uniform(size=n_) < 0.4).astype(float)
+            y_p = y_t.copy()
+            flip_idx = RNG.integers(0, n_)
+            y_p[flip_idx] = 1 - y_p[flip_idx]
+            ga = (RNG.uniform(size=n_) < 0.5).astype(float)
+            # The audit refuses a group without a positive label or a positive prediction, so draw again.
+            if all((y * g).any() for y in (y_t, y_p) for g in (ga, 1.0 - ga)):
+                break
         return {"y_true": y_t, "y_pred": y_p,
                 "group_a": ga, "group_b": 1.0 - ga, "threshold": 0.1}
 
