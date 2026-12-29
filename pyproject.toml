@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "regaudit-fhe"
-version = "0.3.0.dev0"
+version = "0.3.0"
 description = "Signed, checkable evidence for AI audits: run a fairness, drift or other check, sign the result, and verify it against keys you chose."
 readme = "README.md"
 requires-python = ">=3.10"

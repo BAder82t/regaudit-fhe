@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 — release candidate 6, frozen 2026-12-29 for outside review; not published
+
+AI-assisted engineering work; not an audit and no production assurance. This candidate is not published until the outside review is
+done, and nothing in it is security-qualified before then. This section lists what changed after candidate 3, and the next one what candidate 3 already had. Both
+belong to 0.3.0.
 
 ### Wrong results fixed
 
@@ -75,6 +79,10 @@
 
 ### Added
 
+- **`ai_run` v2, a draft format.** `regaudit_fhe.ai_run_v2` writes and reads an AI evaluation statement as an in-toto Statement v1 in a DSSE
+  envelope with one Ed25519 signature. `verify`, `verify_trusted` and `evaluate` accept it next to `ai_run` v1, with the same
+  rules for the trust store, key status, audience, age and replay. It always needs a trust store. The HTTP server's `/v1/verify` does not
+  read it, and the experimental revocation check refuses it. Fields may still change. See [the format](docs/predicates/ai-run/v2/README.md).
 - **The HTTP server can sign with a real key (opt-in).** Set `REGAUDIT_FHE_SIGNING_KEY`, `REGAUDIT_FHE_SIGNING_KEY_ID`,
   `REGAUDIT_FHE_SIGNING_ISSUER` and `REGAUDIT_FHE_SIGNING_DEPLOYMENT_ID`, or pass any `KeyProvider` as `ServerConfig.signer`, and
   `/v1/audit/*` returns a `report.v2` that a verifier who enrolled the key can trust. Encrypted keys and a fixed audience are
@@ -113,11 +121,11 @@
 - Error messages that quote a report or a policy are at most 2,000 characters. A long field name could make one almost as large as the report.
 - A small Python value that holds the same list many times can no longer keep the strict parser or `verify` busy. Its size counts every time it is used, and `verify` measures the whole report before it reads any field. The timestamps of an `ai_run` v2 statement are counted and measured before they are copied. Reports read from text or a file could not do this.
 
-## 0.3.0 — unreleased
+## 0.3.0 — changes up to release candidate 3
 
-AI-assisted engineering work; not an audit and no production assurance. Report formats, signed fields,
+AI-assisted engineering work; not an audit and no production assurance. Up to candidate 3, report formats, signed fields,
 canonicalisation and schemas are unchanged, apart from the additive `ai_run` primitive under Added. Default verification verdicts are unchanged, with the authorized exceptions under
-Changed, below. Release scope is undecided.
+Changed, below and in the section above.
 
 **Published v0.2.1 has none of these changes, including the storage refusals below, so do not assume it is protected.** See the advisories in [docs/advisories/](docs/advisories/). This section describes the experimental code from pull request #65, which is not independently security-qualified. v0.3.0 is unreleased and subject to security acceptance.
 

@@ -7,9 +7,9 @@ Version: 2.0.0-draft
 Predicate Name: ai-run
 
 > **Status: draft.** regaudit-fhe can produce and verify this predicate (`regaudit_fhe.ai_run_v2`), but it is in
-> no release. Fields and rules may still change before the first release that includes it. The `ai_run` format
-> in the 0.3.0 candidate is v1: a `regaudit-fhe.report.v2` envelope with `primitive` `ai_run` (see
-> [Changelog and migrations](#changelog-and-migrations)).
+> no published release. Fields and rules may still change. Release candidate 6 of 0.3.0 has it as a draft, next to the
+> `ai_run` format v1: a `regaudit-fhe.report.v2` envelope with `primitive` `ai_run` (see
+> [Changelog and migrations](#changelog-and-migrations)). Earlier candidates have v1 only.
 
 ## Purpose
 
