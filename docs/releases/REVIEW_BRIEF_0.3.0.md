@@ -140,7 +140,8 @@ The maintainer's runs of this commit on 2026-12-29 passed lint, `mypy`, `bandit`
 6 skipped on macOS arm64, CPython 3.12), the sdist tests (6,692 passed, 58 skipped) and `pip-audit`, and built the wheel
 `5734c61e1253b4c6a82d760fa062cce0ce3ba432bccea1e2d46d952b29b52f23` twice with the same hash. On Linux (arm64, Python 3.13) the full suite,
 run one file at a time, gave 6,709 passed and 41 skipped. One test file (`test_ckks_producer_claims.py`) needs about 4 GB of memory. The
-release rehearsal on GitHub has not run for this commit yet.
+[release rehearsal on GitHub](https://github.com/BAder82t/regaudit-fhe/actions/runs/52624785476) (Linux, Python 3.10 to 3.13) passed on 2026-12-30
+and built a wheel with the same hash.
 
 ## 3. Where to look
 
