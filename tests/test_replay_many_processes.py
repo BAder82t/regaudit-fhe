@@ -83,8 +83,15 @@ def _status(cache: SqliteReplayCache, db: Path) -> None:
 
 
 def _migrate(cache: SqliteReplayCache, db: Path) -> None:
-    with pytest.raises(ReplayMigrationRefused, match="already at the current version"):
-        replay.migrate_replay_file(db, now=NOW, previous_policy_unknown=True)
+    # Another process may be writing at this moment, and that is refused with its own message. Ask again after it is done.
+    deadline = time.monotonic() + 20
+    while True:
+        with pytest.raises(ReplayMigrationRefused) as refused:
+            replay.migrate_replay_file(db, now=NOW, previous_policy_unknown=True)
+        if "live writer" not in str(refused.value) or time.monotonic() > deadline:
+            break
+        time.sleep(0.05)
+    assert "already at the current version" in str(refused.value)
 
 
 @pytest.mark.parametrize("other_use", [_seen, _durable, _second_cache, _status, _migrate])
