@@ -35,6 +35,8 @@ def disagreement_oracle(
 
     Returns the average pairwise squared difference across the M models.
     """
+    if not np.isfinite(threshold) or threshold < 0:
+        raise ValueError(f"threshold must be finite and non-negative; got {threshold}")
     p = np.asarray(per_model_predictions, dtype=np.float64)
     p = assert_finite("per_model_predictions", assert_nonempty("per_model_predictions", p))
     if p.ndim == 1:
@@ -78,6 +80,8 @@ def disagreement_circuit_d6(
       auditor decryption to keep the on-encrypted depth strictly below six and
       to leave headroom for downstream commit-and-verify chaining.
     """
+    if not np.isfinite(threshold) or threshold < 0:
+        raise ValueError(f"threshold must be finite and non-negative; got {threshold}")
     test_input = assert_finite("test_input", assert_nonempty("test_input", test_input))
     if not model_polynomials:
         raise ValueError("model_polynomials must be non-empty")
@@ -87,6 +91,7 @@ def disagreement_circuit_d6(
             raise ValueError(
                 f"each surrogate must be a deg-3 poly (4 coefficients); model {i} has {len(c)}"
             )
+        assert_finite(f"model_polynomials[{i}]", c)
     if M < 3:
         raise ValueError("requires M >= 3 model versions")
     n = len(test_input)

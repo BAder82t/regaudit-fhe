@@ -14,7 +14,7 @@ from regaudit_fhe.server import ServerConfig, build_app
 LIMIT = 1 << 20  # 1 MiB
 GOOD = {
     "y_true": [1, 0, 1, 0],
-    "y_pred": [1, 0, 0, 0],
+    "y_pred": [1, 0, 1, 1],
     "group_a": [1, 1, 0, 0],
     "group_b": [0, 0, 1, 1],
 }

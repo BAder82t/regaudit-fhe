@@ -28,9 +28,16 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from .ai_run_v2 import AiRunStatementV2, parse_ai_run_v2
+from ._messages import shorten
+from .ai_run_v2 import MAX_TIMESTAMPS, AiRunStatementV2, parse_ai_run_v2
 from .canonical import CanonicalError, loads_strict
-from .report_v2 import AuditEnvelopeV2, EnvelopeFormatError, parse_envelope_strict
+from .report_v2 import (
+    AuditEnvelopeV2,
+    EnvelopeFormatError,
+    _measure_size,
+    assert_object_size,
+    parse_envelope_strict,
+)
 from .reports import AuditEnvelope
 from .trust import TrustStore
 from .verification import VerificationPolicy, VerificationResult, verify
@@ -87,21 +94,36 @@ def parse_report_strict(
 ) -> AuditEnvelope | AuditEnvelopeV2 | AiRunStatementV2:
     """Strictly parse any report this library verifies: ``report.v1``, ``report.v2`` or an ``ai_run`` v2 DSSE
     envelope (recognised by its ``payloadType`` field). Raises ``EnvelopeFormatError`` or ``CanonicalError``."""
+    try:
+        return _parse(report)
+    except (EnvelopeFormatError, CanonicalError):
+        raise
+    except Exception as exc:  # only the report is read here
+        # For example an object that was made without its fields. What cannot be read is refused.
+        raise EnvelopeFormatError(
+            "BAD_TYPE", f"not a readable report: {type(exc).__name__}: {exc}"
+        ) from exc
+
+
+def _parse(report: Any) -> AuditEnvelope | AuditEnvelopeV2 | AiRunStatementV2:
+    source = report
     if isinstance(report, AiRunStatementV2):
-        try:
-            document = report.to_dict()
-        except (TypeError, ValueError) as exc:
-            raise EnvelopeFormatError(
-                "BAD_TYPE", f"not a readable ai_run v2 statement: {exc}"
-            ) from exc
-        return parse_ai_run_v2(document)
-    source: Any = (
-        report.to_dict() if isinstance(report, AuditEnvelope | AuditEnvelopeV2) else report
-    )
+        # Only the timestamps are copied each time they are used, so they are counted and measured first. Everything else
+        # is read once, by to_dict, and measured by the parser.
+        timestamps = report.timestamps
+        if isinstance(timestamps, list | tuple) and len(timestamps) > MAX_TIMESTAMPS:
+            raise EnvelopeFormatError("BAD_VALUE", f"at most {MAX_TIMESTAMPS} timestamps")
+        _measure_size(timestamps, {})
+        return parse_ai_run_v2(report.to_dict())
+    if isinstance(report, AuditEnvelope | AuditEnvelopeV2):
+        assert_object_size(report)  # before to_dict, which copies some fields path by path
+        source = report.to_dict()
     if isinstance(source, str | bytes | bytearray):
         text = bytes(source) if isinstance(source, bytearray) else source
         if _is_dsse(loads_strict(text)):
             return parse_ai_run_v2(text)
+    elif type(source) is not dict and isinstance(source, Mapping):
+        raise EnvelopeFormatError("BAD_TYPE", "a report given as a mapping must be a plain dict")
     elif _is_dsse(source):
         return parse_ai_run_v2(source)
     return parse_envelope_strict(source)
@@ -150,7 +172,7 @@ def verify_trusted(
     except (TypeError, ValueError, KeyError, AttributeError, RecursionError) as exc:
         # A hostile value the engine did not expect is a refusal, never an exception.
         # (PolicyError / VerificationUnavailable are RuntimeError subclasses and propagate.)
-        return _refused("VERIFICATION_ERROR", f"{type(exc).__name__}: {exc}")
+        return _refused("VERIFICATION_ERROR", shorten(f"{type(exc).__name__}: {exc}"))
 
     reasons = tuple(result.blocking_reasons or result.reasons)
     if (

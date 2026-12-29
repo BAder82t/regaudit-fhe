@@ -43,7 +43,7 @@ alone detects accidental change only, because anyone can recompute it.
 | ------------- | ------------------------- | ---------------------------- | ------------------------ | ------------------------------------------------------------------------ |
 | `egf_imss`    | `audit_fairness`          | 4                            | 4                        | NYC LL144, EU AI Act Art. 10/15, Colorado SB26-189 (fit unconfirmed), ECOA and Regulation B workflows. |
 | `etk_fpa_hbc` | `audit_provenance`        | 3                            | 3                        | EU AI Act Art. 10, 21 CFR Part 11, GDPR Art. 22, HIPAA workflows.        |
-| `esc_cia`     | `audit_concordance`       | 4                            | 5                        | FDA SaMD oncology PCCP, EU AI Act Art. 15/72, EMA workflows.             |
+| `esc_cia`     | `audit_concordance` (exact; the depths are those of the encrypted function) | 4                            | 5                        | FDA SaMD oncology PCCP, EU AI Act Art. 15/72, EMA workflows.             |
 | `ecp_qssp`    | `audit_calibration`       | 3                            | 4                        | FDA SaMD UQ, EU AI Act Art. 15/72, topics in ISO/IEC 23053 (no control mapping has been made), UNECE WP.29 workflows. |
 | `ew1_cdsf`    | `audit_drift`             | 1                            | 2                        | EU AI Act Art. 15/72, FDA SaMD PCCP, Basel III workflows.                |
 | `ecmd_jps`    | `audit_disagreement`      | 5                            | 5                        | SR 26-2 and OCC Bulletin 2026-13, EU AI Act Art. 15/72, FDA SaMD PCCP workflows. |
@@ -156,6 +156,10 @@ report = enc.fairness_encrypted(
 
 A group with no members is refused with a `ValueError` (`group_a has zero members; ...`) by the plaintext oracle, the slot circuit and `fairness_encrypted` alike, because a disparity between two groups is undefined when one is empty. The check runs before anything is encrypted.
 
+A rate with nothing to divide by is undefined, not 0. A group without positive labels has no true-positive rate, and a group for which the model predicts no positives has no precision. `audit_fairness`, the command line and the HTTP server refuse such input and name the rate, for example `true_positive_rate:group_a`. In Python, `on_undefined="indeterminate"` returns `None` for that difference instead. `threshold_breached` is then `True` if another difference is over the threshold, and `None` otherwise. Such a result cannot be signed.
+
+If no pair of rows can be compared, concordance reports the neutral `c_index` 0.5 with `comparable_pairs` 0. Check `comparable_pairs` before you use the value.
+
 `ctx` holds the secret key and the call decrypts the aggregate scalars, so in this form the
 same process sees both the inputs and the result: it demonstrates that the encrypted circuit
 matches the plaintext one, not a deployment where the data holder and the evaluator differ.
@@ -224,9 +228,11 @@ This does not show that noise cannot change a decision close to the threshold.
   stand-in for the sign function. It is close to the sign only for inputs of about 0.75
   or more in absolute value (its error is 0.09 at 0.75, 0.31 at 0.5, 0.85 at 0.1) and its
   input must lie in `[-1, 1]`. Pairs or scores close to a boundary are therefore
-  counted wrongly. The plaintext circuit `audit_concordance` uses the same polynomial, so
-  its `concordant_pairs`, `comparable_pairs` and `c_index` are approximations of the exact
-  Harrell values (`c_index_oracle`), not equal to them. On three random 16-row draws
-  (checked on 2026-11-20) the C-index differed from `c_index_oracle` by 0.04 to 0.05. A
+  counted wrongly. For concordance this pulls the C-index towards 0.5: a perfect ranking of
+  100 rows gives about 0.66 instead of 1. This applies to `c_index_encrypted` and to the
+  plaintext circuit `c_index_circuit_d6`, whose results are marked
+  `"estimator": "harrell-surrogate.sign-poly-d3.v1"`. `audit_concordance`, the command line and
+  the HTTP server do not use the polynomial. They compute Harrell's index exactly
+  (`harrell_c_index`, marked `harrell-exact.v1`). For calibration a
   decision that depends on a value near a threshold can therefore differ from the exact
   one.

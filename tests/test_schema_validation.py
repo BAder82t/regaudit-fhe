@@ -48,7 +48,7 @@ def test_unknown_schema_raises():
 VALID_INPUTS = {
     "fairness": {
         "y_true": [1, 0, 1, 0],
-        "y_pred": [1, 0, 0, 0],
+        "y_pred": [1, 0, 1, 1],
         "group_a": [1, 1, 0, 0],
         "group_b": [0, 0, 1, 1],
         "threshold": 0.1,
@@ -156,7 +156,12 @@ def _real_envelope_dict():
     import numpy as np
 
     y = np.array([1.0, 0.0, 1.0, 0.0])
-    report = rf.audit_fairness(y, y, y, 1.0 - y)
+    report = rf.audit_fairness(
+        y,
+        np.array([1.0, 0.0, 1.0, 1.0]),
+        np.array([1.0, 1.0, 0.0, 0.0]),
+        np.array([0.0, 0.0, 1.0, 1.0]),
+    )
     signer = rf.Signer.generate(issuer="acme", key_id="k1")
     params = rf.ParameterSet(
         backend="tenseal-ckks",
@@ -243,7 +248,12 @@ def test_fairness_output_passes_output_schema():
     import numpy as np
 
     y = np.array([1.0, 0.0, 1.0, 0.0])
-    report = rf.audit_fairness(y, y, y, 1.0 - y)
+    report = rf.audit_fairness(
+        y,
+        np.array([1.0, 0.0, 1.0, 1.0]),
+        np.array([1.0, 1.0, 0.0, 0.0]),
+        np.array([0.0, 0.0, 1.0, 1.0]),
+    )
     rf.validate_output("fairness", rf.reports.report_to_dict(report))
 
 

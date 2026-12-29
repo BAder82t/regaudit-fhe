@@ -24,11 +24,13 @@ Given a correct sensitivity ``s`` for an output and a fresh draw:
 
   - **Laplace**: adding ``Laplace(0, s / epsilon)`` noise gives
     ``epsilon``-DP for that release.
-  - **Gaussian**: adding ``N(0, sigma^2)`` with
-    ``sigma = s * sqrt(2 ln(1.25 / delta)) / epsilon`` gives
-    ``(epsilon, delta)``-DP for that release when ``0 < epsilon < 1`` (the classic
-    bound). For ``epsilon`` of 1 or more it is not guaranteed; see
-    :func:`gaussian_sigma`.
+  - **Gaussian**: adding ``N(0, sigma^2)`` gives ``(epsilon, delta)``-DP for that
+    release, with ``sigma = s * sqrt(2 ln(1.25 / delta)) / epsilon`` for
+    ``epsilon <= 1`` (the classic bound, proven only there). For ``epsilon > 1`` that
+    formula can give *less* noise than the guarantee needs (by about 150 times the
+    stated delta at ``epsilon = 20``), so sigma is checked against the exact
+    privacy parameter of the Gaussian mechanism (Balle and Wang, 2018) and raised
+    until it meets the stated delta.
 
 What it does NOT do
 -------------------
@@ -102,22 +104,62 @@ def laplace_scale(*, sensitivity: float, epsilon: float) -> float:
     return _check_sensitivity(sensitivity) / _check_epsilon(epsilon)
 
 
+def exact_gaussian_delta(*, sensitivity: float, epsilon: float, sigma: float) -> float:
+    """The smallest ``delta`` for which ``N(0, sigma^2)`` noise is ``(epsilon, delta)``-DP at this sensitivity.
+
+    The exact expression of Balle and Wang (2018), Theorem 8:
+    ``Phi(s/(2 sigma) - epsilon sigma / s) - e^epsilon Phi(-s/(2 sigma) - epsilon sigma / s)``.
+    """
+    s = _check_sensitivity(sensitivity)
+    eps = _check_epsilon(epsilon)
+    sg = float(sigma)
+    if not math.isfinite(sg) or sg <= 0.0:
+        raise DPError(f"sigma must be a finite positive float, got {sigma!r}")
+
+    def phi(x: float) -> float:
+        return 0.5 * math.erfc(-x / math.sqrt(2.0))
+
+    a = s / (2.0 * sg) - eps * sg / s
+    b = -s / (2.0 * sg) - eps * sg / s
+    tail = phi(b)
+    try:
+        second = math.exp(eps + math.log(tail)) if tail > 0.0 else 0.0
+    except OverflowError as exc:
+        raise DPError("epsilon is too large for the Gaussian mechanism's calibration") from exc
+    return max(0.0, phi(a) - second)
+
+
 def gaussian_sigma(*, sensitivity: float, epsilon: float, delta: float) -> float:
     """Gaussian standard deviation for ``(epsilon, delta)``-DP.
 
-    Uses the classic analytic bound
-    ``sigma = s * sqrt(2 ln(1.25 / delta)) / epsilon``, which is a
-    sufficient condition for ``(epsilon, delta)``-DP only when
-    ``0 < epsilon < 1``. For larger ``epsilon`` it is not guaranteed: it can add
-    too little noise. For sensitivity 1, ``epsilon = 10`` and ``delta = 1e-5`` the
-    exact Gaussian mechanism (Balle and Wang, 2018) gives about ``2.3e-5``, above
-    the requested delta. Nothing here checks ``epsilon``, so the caller must stay
-    below 1 or calibrate sigma another way.
+    For ``epsilon <= 1`` this is the classic bound
+    ``sigma = s * sqrt(2 ln(1.25 / delta)) / epsilon``, which is proven there and unchanged. For ``epsilon > 1`` the
+    classic formula is not proven and can under-noise (at ``epsilon = 20`` and ``delta = 1e-9`` the mechanism it gives
+    has an actual delta of about 1.5e-7). There the sigma is raised, if needed, until the exact privacy parameter
+    (:func:`exact_gaussian_delta`) is at most ``delta``. The result is never smaller than the classic value.
     """
     s = _check_sensitivity(sensitivity)
     eps = _check_epsilon(epsilon)
     d = _check_delta(delta)
-    return s * math.sqrt(2.0 * math.log(1.25 / d)) / eps
+    classic = s * math.sqrt(2.0 * math.log(1.25 / d)) / eps
+    if eps <= 1.0:
+        return classic
+    if exact_gaussian_delta(sensitivity=s, epsilon=eps, sigma=classic) <= d:
+        return classic
+    lo, hi = classic, classic * 2.0
+    for _ in range(80):
+        if exact_gaussian_delta(sensitivity=s, epsilon=eps, sigma=hi) <= d:
+            break
+        lo, hi = hi, hi * 2.0
+    else:
+        raise DPError("no Gaussian sigma meets this epsilon and delta within range")
+    for _ in range(80):
+        mid = (lo + hi) / 2.0
+        if exact_gaussian_delta(sensitivity=s, epsilon=eps, sigma=mid) <= d:
+            hi = mid
+        else:
+            lo = mid
+    return hi
 
 
 @dataclass(frozen=True)
@@ -189,6 +231,35 @@ class PrivacyAccountant:
     spent_epsilon: float = 0.0
     spent_delta: float = 0.0
     releases: list[dict[str, Any]] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        # A comparison with NaN is false, so a NaN budget would never refuse anything, and a negative amount already
+        # spent would let a limited budget be charged without limit. Both are refused here, not discovered later.
+        for name, value in (
+            ("epsilon_budget", self.epsilon_budget),
+            ("delta_budget", self.delta_budget),
+        ):
+            if value is not None and (
+                isinstance(value, bool)
+                or not isinstance(value, int | float)
+                or not math.isfinite(value)
+            ):
+                raise DPError(f"{name} must be a finite number or None (no limit), got {value!r}")
+        if self.epsilon_budget is not None and self.epsilon_budget <= 0.0:
+            raise DPError(f"epsilon_budget must be positive, got {self.epsilon_budget!r}")
+        if self.delta_budget is not None and not 0.0 <= self.delta_budget < 1.0:
+            raise DPError(f"delta_budget must lie in [0, 1), got {self.delta_budget!r}")
+        for name, value in (
+            ("spent_epsilon", self.spent_epsilon),
+            ("spent_delta", self.spent_delta),
+        ):
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, int | float)
+                or not math.isfinite(value)
+                or value < 0.0
+            ):
+                raise DPError(f"{name} must be a finite number that is not negative, got {value!r}")
 
     def charge(self, spec: DPSpec, *, label: str = "") -> None:
         new_eps = self.spent_epsilon + spec.epsilon

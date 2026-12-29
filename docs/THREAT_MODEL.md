@@ -192,6 +192,11 @@ chooses to publish or not).
 
 ### 3.3 audit_concordance (ESC-CIA)
 
+`audit_concordance`, the command line and the HTTP server compute Harrell's C-index exactly, on plain data. The rest of
+this section is about the experimental encrypted function `c_index_encrypted`, which computes a surrogate of it. A result
+says which one it holds in `estimator`: `harrell-exact.v1` or `harrell-surrogate.sign-poly-d3.v1`. A result without
+`estimator` comes from an older version and holds the surrogate.
+
 | Value                         | Encrypted? | Public? | Why acceptable?                                                     |
 | ----------------------------- | ---------- | ------- | ------------------------------------------------------------------- |
 | `risk[i]`                     | yes        | no      | Per-patient risk score; PHI-equivalent.                             |
@@ -208,7 +213,8 @@ sign polynomial `(3x - x^3) / 2`, which is close to the sign only away from zero
 (error 0.31 at |x| = 0.5, 0.85 at |x| = 0.1). Pairs with nearly equal risk or
 time contribute a wrong amount, so the concordant and comparable counts and the
 C-index are approximations, not the exact Harrell values and not a proven bound.
-Do not read them as exact counts. The function normalises risk and time and
+Do not read them as Harrell's C-index: the value is pulled towards 0.5. A perfect
+ranking of 100 rows gives about 0.66 instead of 1, and two models of different quality can look alike. The function normalises risk and time and
 counts events in plaintext before encrypting.
 
 ### 3.4 audit_calibration (ECP-QSSP)
@@ -305,6 +311,23 @@ The library does not defend against:
   the standard collision-resistance assumption.
 
 ---
+
+Three limits of this version that matter in practice:
+
+- **The replay store trusts the verifier's clock.** Expired records are deleted by that clock. If it is set far ahead, even
+  for one verification, records are deleted too early, and after the clock is corrected a report that was already used can
+  be accepted again while it is still fresh. This holds for every profile. Protect the clock as you protect the trust
+  store. After a clock error, stop accepting reports issued before it.
+- **Differential-privacy noise is made with ordinary random numbers and floating-point arithmetic.** Rounding is known to
+  leak information in theory. Nothing here protects against that, so do not rely on `regaudit_fhe.dp` against an attacker
+  who can study many exact outputs.
+- **The build tools and the base image of the Docker file are not pinned by hash.** Check the published wheel with its
+  signature and SHA-256 instead of rebuilding if you need a fixed input.
+
+Some odd inputs are accepted or refused in a way you might not expect. Two input commitments of one report may have the same
+name. Line breaks inside the key text of a receipt are not signed and are ignored. A file path with a NUL character raises
+`ValueError`. A trust store path that is a named pipe waits until something writes to it. A program that keeps the exception
+of a failed replay call, with its traceback, can keep the replay file locked until it lets go of it.
 
 ## 5. Collusion assumptions
 

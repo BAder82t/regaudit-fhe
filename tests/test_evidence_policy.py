@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import pickle
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -14,6 +15,7 @@ from regaudit_fhe.evidence_policy import (
     EvidencePolicy,
     PolicyDecision,
     PolicyFormatError,
+    Rule,
     evaluate_evidence,
     parse_policy,
 )
@@ -219,7 +221,7 @@ def test_a_report_of_another_primitive_is_refused():
         "fairness",
         rf.audit_fairness(
             np.array([1.0, 0.0, 1.0, 0.0]),
-            np.array([1.0, 0.0, 0.0, 0.0]),
+            np.array([1.0, 0.0, 1.0, 0.0]),
             np.array([1.0, 1.0, 0.0, 0.0]),
             np.array([0.0, 0.0, 1.0, 1.0]),
         ),
@@ -404,3 +406,129 @@ def test_a_report_object_that_reads_differently_each_time_is_judged_on_what_was_
     assert not decision.accepted
     assert decision.reasons == ("RULE_0_THRESHOLD_NOT_MET",)
     assert Shifting.reads == 1
+
+
+# --- a policy built by hand follows the rules of parse_policy ---------------------------
+
+GOOD_RULE = Rule("accuracy", ">=", 0.9)
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"allowed_issuers": "not-eval-lab-x"},
+        {"allowed_issuers": {"eval-lab": 1}},
+        {"allowed_issuers": []},
+        {"allowed_issuers": ["eval-lab", 5]},
+        {"allowed_issuers": [""]},
+        {"allowed_issuers": [f"lab-{i}" for i in range(257)]},
+        {"allowed_key_ids": "lab-10"},
+        {"allowed_key_ids": b"lab-1"},
+        {"rules": ()},
+        {"rules": GOOD_RULE},
+        {"rules": (GOOD_RULE,) * 65},
+        {"rules": ({"metric": "accuracy"},)},
+        {"rules": iter((GOOD_RULE,))},
+        {"max_age_days": True},
+        {"max_age_days": 0},
+        {"max_age_days": 1.5},
+        {"max_age_days": 3651},
+        {"subject_sha256": "A" * 64},
+        {"subject_sha256": 5},
+    ],
+    ids=lambda over: next(iter(over)),
+)
+def test_a_policy_built_by_hand_is_refused_when_it_breaks_a_rule(over):
+    with pytest.raises(PolicyFormatError):
+        EvidencePolicy(**{"rules": (GOOD_RULE,), **over})
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"comparison": "!="},
+        {"comparison": "=>"},
+        {"comparison": None},
+        {"metric": ""},
+        {"metric": 5},
+        {"metric": "m" * 129},
+        {"threshold": float("nan")},
+        {"threshold": float("inf")},
+        {"threshold": True},
+        {"threshold": "0.9"},
+        {"unit": ""},
+        {"unit": 5},
+        {"dataset_sha256": "b" * 63},
+        {"kind": "opinion"},
+        {"kind": ["evaluation_metric"]},
+    ],
+    ids=lambda over: next(iter(over)),
+)
+def test_a_rule_built_by_hand_is_refused_when_it_breaks_a_rule(over):
+    with pytest.raises(PolicyFormatError):
+        Rule(**{"metric": "accuracy", "comparison": ">=", "threshold": 0.9, **over})
+
+
+@pytest.mark.parametrize("kind", [list, tuple, set, frozenset])
+def test_a_policy_built_by_hand_equals_the_parsed_one_and_cannot_change(kind):
+    signer = _signer()
+    names, rules = kind(["eval-lab"]), [GOOD_RULE]
+    built = EvidencePolicy(rules, allowed_issuers=names, max_age_days=30)  # type: ignore[arg-type]
+    parsed = parse_policy(
+        {
+            "policy_version": 1,
+            "require": [
+                {
+                    "kind": "evaluation_metric",
+                    "metric": "accuracy",
+                    "comparison": ">=",
+                    "threshold": 0.9,
+                }
+            ],
+            "allowed_issuers": ["eval-lab"],
+            "max_age_days": 30,
+        }
+    )
+    assert built == parsed and hash(built) == hash(parsed)
+    rules.clear()
+    assert built == parsed
+    assert evaluate_evidence(_report(signer), _store(signer), built, now=NOW).accepted
+    low = evaluate_evidence(_report(signer, value=0.5), _store(signer), built, now=NOW)
+    assert low.reasons == ("RULE_0_THRESHOLD_NOT_MET",)
+    other = dataclasses.replace(built, allowed_issuers=frozenset({"not-eval-lab-x"}))
+    refused = evaluate_evidence(_report(signer), _store(signer), other, now=NOW)
+    assert refused.reasons == ("ISSUER_NOT_ALLOWED",)
+
+
+@pytest.mark.parametrize(
+    "field", ["allowed_issuers", "allowed_key_ids", "max_age_days", "subject_sha256"]
+)
+def test_an_optional_policy_field_is_left_out_not_null(field):
+    with pytest.raises(PolicyFormatError):
+        _policy(**{field: None})
+
+
+@pytest.mark.parametrize("field", ["allowed_issuers", "allowed_key_ids"])
+@pytest.mark.parametrize("value", [("x",), {"x"}, frozenset({"x"})], ids=lambda v: type(v).__name__)
+def test_a_parsed_policy_takes_names_only_as_a_list(field, value):
+    """A policy document is JSON. Only a policy built by hand may use the other containers."""
+    with pytest.raises(PolicyFormatError):
+        _policy(**{field: value})
+
+
+def _unchecked(cls, **state):
+    """An object as a version without the check could have made and saved it."""
+    made = object.__new__(cls)
+    made.__dict__.update(state)
+    return made
+
+
+def test_a_saved_policy_is_checked_when_it_is_loaded():
+    good = EvidencePolicy((GOOD_RULE,), allowed_issuers=frozenset({"eval-lab"}))
+    assert pickle.loads(pickle.dumps(good)) == good  # noqa: S301 - made right here
+    fields = dict(vars(good))
+    rule = _unchecked(Rule, **{**vars(GOOD_RULE), "comparison": "!="})
+    for over in ({"allowed_issuers": "not-eval-lab-x"}, {"rules": ()}, {"rules": (rule,)}):
+        saved = pickle.dumps(_unchecked(EvidencePolicy, **{**fields, **over}))
+        with pytest.raises(PolicyFormatError):
+            pickle.loads(saved)  # noqa: S301 - made right here

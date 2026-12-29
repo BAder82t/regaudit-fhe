@@ -38,7 +38,7 @@ def run(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]
 def _report():
     return rf.audit_fairness(
         np.array([1.0, 0.0, 1.0, 0.0]),
-        np.array([1.0, 0.0, 0.0, 0.0]),
+        np.array([1.0, 0.0, 1.0, 1.0]),
         np.array([1.0, 1.0, 0.0, 0.0]),
         np.array([0.0, 0.0, 1.0, 1.0]),
     )

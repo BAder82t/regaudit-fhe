@@ -17,7 +17,7 @@ ISSUED = datetime(2026, 10, 1, 12, 0, tzinfo=timezone.utc)
 def _env(**kw) -> AuditEnvelopeV2:
     report = rf.audit_fairness(
         np.array([1.0, 0.0, 1.0, 0.0]),
-        np.array([1.0, 0.0, 0.0, 0.0]),
+        np.array([1.0, 0.0, 1.0, 1.0]),
         np.array([1.0, 1.0, 0.0, 0.0]),
         np.array([0.0, 0.0, 1.0, 1.0]),
     )
@@ -55,7 +55,10 @@ def test_v2_envelope_does_not_validate_against_the_v1_schema_and_vice_versa():
     v1 = rf.envelope(
         "fairness",
         rf.audit_fairness(
-            np.array([1.0, 0.0]), np.array([1.0, 0.0]), np.array([1.0, 0.0]), np.array([0.0, 1.0])
+            np.array([1.0, 0.0, 1.0, 0.0]),
+            np.array([1.0, 0.0, 1.0, 1.0]),
+            np.array([1.0, 1.0, 0.0, 0.0]),
+            np.array([0.0, 0.0, 1.0, 1.0]),
         ),
         signer=signer,
     )

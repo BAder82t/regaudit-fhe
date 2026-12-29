@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Wrong results fixed
+
+- **`audit concordance` now gives the exact C-index.** The command line, the HTTP server and `audit_concordance` used a smooth
+  stand-in for the sign function, which pulled every result towards 0.5. A perfect ranking of 100 rows was reported as 0.66
+  instead of 1, and a good and a mediocre model looked alike. **All published versions have this problem, so compute earlier
+  results again.** They now compute Harrell's C-index exactly. This also counts a pair with an event and a censoring at the same time.
+  - Results have a new member `estimator`: `harrell-exact.v1`, or `harrell-surrogate.sign-poly-d3.v1` for the encrypted
+    function and `c_index_circuit_d6`, which still compute the stand-in. Copies of `concordance.output.schema.json` from
+    older versions refuse the new member, so update yours.
+  - Verification gives the informational code `CONCORDANCE_NOT_EXACT` for a concordance report without the exact value. The verdict does not change.
+  - The stand-in no longer depends on the padding. It was off by up to 0.1 more if the number of rows was not a power of two.
+- **`audit fairness` refuses a rate that is undefined.** If a group had no positive labels, or none predicted, the missing
+  rate was taken as 0. This could report a breach that did not exist, or no breach where nothing was measured. All published versions
+  have this problem. The input is now refused with exit code 2 or HTTP 422, and the message names the rate. In Python, `on_undefined="indeterminate"`
+  returns `None` instead.
+- **Differential privacy:** `gaussian_sigma` adds enough noise for an epsilon above 1. Before, the real delta could be more than 100 times the
+  stated one, for example at epsilon 20 and delta 1e-9. For an epsilon up to 1 nothing changes.
+
 ### Security fixes
 
 - **Two verifier processes can share one replay file again without losing records.** Under a strict profile every use of the
@@ -43,6 +61,15 @@
 - **The signing key file of the server gets the same checks**: the owner of `/`, and volumes that ignore file ownership. The message
   about open permissions says to make a new key if another account could have read it.
 
+- **`PrivacyAccountant` refuses a budget or a starting spend that is not a valid number.** A budget of NaN never ran out, and a
+  negative starting spend allowed more releases than the budget.
+- **A client can have at most 8 requests waiting on one connection.** The server closes the connection beyond that. A few hundred clients that sent many
+  requests and read no answer could block it, health checks included, without a key. All published versions have this problem.
+- **The development mode refuses requests from web pages of other hosts.** It has no authentication, so any page open in a browser on that machine could run audits.
+- **A `report.v1` that names `ai_run` is refused** with `PRIMITIVE_NOT_ALLOWED`. Nothing checked its content. This library never issues one.
+- **The encrypted functions refuse what the plaintext ones refuse**, such as labels other than 0 and 1. Drift, encrypted or not,
+  refuses a histogram with negative or no mass, and audit inputs must be one-dimensional.
+
 ### Added
 
 - **The HTTP server can sign with a real key (opt-in).** Set `REGAUDIT_FHE_SIGNING_KEY`, `REGAUDIT_FHE_SIGNING_KEY_ID`,
@@ -67,6 +94,21 @@
     validate reports yourself.
   - `parameter_set_hash` of a plain report changes, so a pin on it must be updated. Verification does not read
     `security_bits`: versions 0.1.0 to 0.2.1 verify the new reports, and older reports verify with the same result.
+- **A policy rule that names a `unit` now fails if a claim it is about uses another unit** (`RULE_n_UNIT_MISMATCH`). Before, such a claim was ignored. An issuer could list one data file under two input names and state 0.93 `fraction` for one and 10 `percent` for the other, and a rule for `fraction` accepted the report without mentioning the second value. A report that gives one metric in different units for different data files now needs `dataset_sha256` in the rule.
+- A time with an impossible UTC offset, such as `+00:99`, is refused. It used to be read as one hour and 39 minutes. This applies to every time that is read: in reports, trust stores and revocation files. Offsets with minutes 00 to 59 are read as before.
+- A report passed as Python objects may hold only plain values: text, bytes, numbers, `None`, lists, tuples, dicts, numpy numbers and numeric numpy arrays. Any other type is refused, for example a `deque`, a set, an iterator, or a numpy array of text or objects. `verify` with the `development` profile used to accept some of these. The other profiles are stricter already, and reports read from text or a file hold only plain values.
+- `verify` refuses a report object whose `audience` is not a list or tuple of names. Text was matched on any part of it, so an object signed with `audience="not-buyer-x"` was accepted by a verifier named `buyer`. The format already requires a list, so `verify_trusted` and reports read from text or a file were not affected.
+- An `EvidencePolicy` or `Rule` built by hand follows the same rules as `parse_policy`, and raises `PolicyFormatError` if it does not. They took any value before: `allowed_issuers="not-eval-lab-x"` accepted the issuer `eval-lab`, a policy with no rules accepted every trusted report, and an unknown comparison was treated as `==`. The allow-lists may be a list, tuple, set or frozenset. A policy saved with `pickle` is checked when it is loaded. Policies read with `parse_policy` are not affected.
+- A report passed as Python objects is refused if its JSON text would be longer than about 16 MiB. The limit for text and files is still 4 MiB.
+
+### Fixed
+
+- The time `24:00:00` is refused on every Python version. Python 3.14 reads it as midnight of the next day, so the same report could get another verdict there.
+- `verify_trusted`, `verify` and `evaluate_evidence` refuse a report object that was made without its fields. They used to raise `AttributeError`.
+- `verify` refuses a report object with a value of the wrong type in a field, such as a number where a list belongs, with `MALFORMED_ENVELOPE`. It used to raise `TypeError`, `ValueError` or `RecursionError`.
+- `parse_policy` raises `PolicyFormatError` for a policy given as a Python dict whose field names are not strings.
+- Error messages that quote a report or a policy are at most 2,000 characters. A long field name could make one almost as large as the report.
+- A small Python value that holds the same list many times can no longer keep the strict parser or `verify` busy. Its size counts every time it is used, and `verify` measures the whole report before it reads any field. The timestamps of an `ai_run` v2 statement are counted and measured before they are copied. Reports read from text or a file could not do this.
 
 ## 0.3.0 — unreleased
 
@@ -221,6 +263,40 @@ store with `trust add`. Any replay file written by a published version is refuse
   report does not show that FHE execution occurred. This changes text only: no signed field, hash, schema or verdict
   changed. See `docs/REPORT_FORMAT.md`. The wording of `THREAT_MODEL.md`, `SECURITY.md` and `COMPLIANCE.md` that implied
   a verified 128-bit level was corrected.
+
+## [0.2.3]
+
+Corrects wrong results and closes security gaps in 0.2.2 and all earlier versions. No new audits. AI-assisted engineering work; not
+an audit and no production assurance. Signing, canonicalisation and replay semantics are unchanged.
+
+### Wrong results fixed
+
+- **`audit concordance` now gives the exact C-index.** The command line, the HTTP server and `audit_concordance` used a smooth
+  stand-in for the sign function, which pulled every result towards 0.5. A perfect ranking of 100 rows was reported as 0.66
+  instead of 1, and a good and a mediocre model looked alike. **Compute earlier results again.** Harrell's C-index is now computed
+  exactly. This also counts a pair with an event and a censoring at the same time.
+  - Results have a new member `estimator`: `harrell-exact.v1`, or `harrell-surrogate.sign-poly-d3.v1` for the encrypted
+    function and `c_index_circuit_d6`, which still compute the stand-in. Copies of `concordance.output.schema.json` from
+    older versions refuse the new member, so update yours.
+  - Verification gives the informational code `CONCORDANCE_NOT_EXACT` for a concordance report without the exact value. The verdict does not change.
+- **`audit fairness` refuses a rate that is undefined.** If a group had no positive labels, or none predicted, the missing
+  rate was taken as 0. This could report a breach that did not exist, or no breach where nothing was measured. The input is
+  now refused with exit code 2 or HTTP 422, and the message names the rate. In Python, `on_undefined="indeterminate"` returns `None` instead.
+- **Differential privacy:** `gaussian_sigma` adds enough noise for an epsilon above 1. Before, the real delta could be more than 100
+  times the stated one, for example at epsilon 20 and delta 1e-9. For an epsilon up to 1 nothing changes.
+
+### Security
+
+- **`PrivacyAccountant` refuses a budget or a starting spend that is not a valid number.** A budget of NaN never ran out, and a
+  negative starting spend allowed more releases than the budget.
+- **The HTTP server disconnects clients that do not read.** A client can leave an answer unread for 10 seconds and have at most 8 requests waiting on one
+  connection. Before, a few hundred clients could block the server, health checks included, without a key.
+- **`TrustStore.as_legacy_dict` leaves out keys that are retired, revoked or compromised, or have a parameter-set pin.** The older
+  functions accepted reports signed with such a key if they got this mapping.
+- **`verify_envelope` and `verify_envelope_or_raise` refuse more.** With `require_verified_timestamp`, a report without a timestamp is refused.
+  A key with a `not_before` date does not accept a report dated in the future. A key without a list of primitives accepts only the six audits.
+- **The encrypted functions refuse what the plaintext ones refuse**, such as labels other than 0 and 1. Drift, encrypted or not,
+  refuses a histogram with negative or no mass, and audit inputs must be one-dimensional.
 
 ## [0.2.2]
 

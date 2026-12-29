@@ -37,7 +37,7 @@ from .dp import (
 from .ecmd_jps import DisagreementReport, disagreement_circuit_d6, disagreement_oracle
 from .ecp_qssp import ConformalReport, conformal_circuit_d6, conformal_oracle
 from .egf_imss import FairnessReport, fairness_circuit_d6, fairness_oracle
-from .esc_cia import CIndexReport, c_index_circuit_d6, c_index_oracle
+from .esc_cia import CIndexReport, c_index_circuit_d6, c_index_oracle, harrell_c_index
 from .etk_fpa_hbc import ProvenanceReport, topk_provenance_circuit_d6, topk_provenance_oracle
 from .ew1_cdsf import DriftReport, cvm_oracle, w1_circuit_d6, w1_oracle
 from .replay import InMemoryReplayCache, ReplayStateError, SqliteReplayCache
@@ -104,7 +104,9 @@ __version__ = "0.3.0.dev0"
 
 audit_fairness = fairness_circuit_d6
 audit_provenance = topk_provenance_circuit_d6
-audit_concordance = c_index_circuit_d6
+audit_concordance = (
+    harrell_c_index  # exact; c_index_circuit_d6 is the surrogate that the encrypted path computes
+)
 audit_calibration = conformal_circuit_d6
 audit_drift = w1_circuit_d6
 audit_disagreement = disagreement_circuit_d6

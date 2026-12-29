@@ -38,7 +38,7 @@ def signer() -> rf.Signer:
 def files(tmp_path: Path, signer: rf.Signer) -> tuple[str, str]:
     rep = rf.audit_fairness(
         np.array([1.0, 0.0, 1.0, 0.0]),
-        np.array([1.0, 0.0, 0.0, 0.0]),
+        np.array([1.0, 0.0, 1.0, 0.0]),
         np.array([1.0, 1.0, 0.0, 0.0]),
         np.array([0.0, 0.0, 1.0, 1.0]),
     )

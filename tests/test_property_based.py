@@ -14,6 +14,7 @@ from hypothesis import HealthCheck, assume, given, settings
 from hypothesis import strategies as st
 
 import regaudit_fhe as rf
+from regaudit_fhe.egf_imss import undefined_rates
 
 # Hypothesis can produce slow inputs that exercise CKKS contexts; keep
 # the deadline generous and disable the function-scoped fixture
@@ -100,6 +101,7 @@ def disagreement_inputs(draw):
 @given(args=fairness_inputs())
 def test_fhe_fairness_matches_plaintext_within_error_bound(args):
     y_t, y_p, g_a, g_b, threshold = args
+    assume(not undefined_rates(y_t, y_p, g_a, g_b))  # an undefined rate is refused, not compared
     plain = rf.audit_fairness(y_t, y_p, g_a, g_b, threshold=threshold)
     enc = fhe_p.fairness_encrypted(CTX, y_t, y_p, g_a, g_b, threshold=threshold)
     for fld in ("demographic_parity_diff", "equal_opportunity_diff", "predictive_parity_diff"):
@@ -182,6 +184,7 @@ def test_input_commitment_changes_iff_input_changes(values):
 @given(args=fairness_inputs())
 def test_fairness_threshold_breach_is_consistent_with_max_disparity(args):
     y_t, y_p, g_a, g_b, threshold = args
+    assume(not undefined_rates(y_t, y_p, g_a, g_b))
     plain = rf.audit_fairness(y_t, y_p, g_a, g_b, threshold=threshold)
     worst = max(
         abs(plain.demographic_parity_diff),

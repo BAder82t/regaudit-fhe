@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from ._messages import shorten
 from ._time import parse_rfc3339
 from .ai_run import CLAIM_KINDS, PRIMITIVE
 from .ai_run_v2 import AiRunStatementV2
@@ -51,11 +52,16 @@ _RULE_OPTIONAL = frozenset({"unit", "dataset_sha256"})
 
 
 class PolicyFormatError(ValueError):
-    """The policy does not conform to its format. A policy is never partly applied."""
+    """The policy does not conform to its format. A policy is never partly applied. The message is bounded in length."""
+
+    def __init__(self, message: str = "") -> None:
+        super().__init__(shorten(message))
 
 
 @dataclass(frozen=True)
 class Rule:
+    """One requirement on a claim. A value the policy format does not allow raises :class:`PolicyFormatError`."""
+
     metric: str
     comparison: str
     threshold: int | float
@@ -63,14 +69,70 @@ class Rule:
     dataset_sha256: str | None = None
     kind: str = "evaluation_metric"
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.kind, str) or self.kind not in CLAIM_KINDS:
+            raise PolicyFormatError(f"rule kind must be one of {list(CLAIM_KINDS)}")
+        if not _is_text(self.metric, 128):
+            raise PolicyFormatError("rule metric must be a non-empty string")
+        if not isinstance(self.comparison, str) or self.comparison not in COMPARISONS:
+            raise PolicyFormatError(f"rule comparison must be one of {list(COMPARISONS)}")
+        thr = self.threshold
+        if (
+            isinstance(thr, bool)
+            or not isinstance(thr, int | float)
+            or (isinstance(thr, float) and not math.isfinite(thr))
+        ):
+            raise PolicyFormatError("rule threshold must be a finite number")
+        if self.unit is not None and not _is_text(self.unit, 128):
+            raise PolicyFormatError("rule unit must be a non-empty string")
+        if self.dataset_sha256 is not None and not _is_hex64(self.dataset_sha256):
+            raise PolicyFormatError("rule dataset_sha256 must be 64 lowercase hex characters")
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        """Loading a pickle does not call ``__init__``, so the check runs here."""
+        self.__dict__.update(state)
+        self.__post_init__()
+
 
 @dataclass(frozen=True)
 class EvidencePolicy:
+    """What a buyer requires. Usually built with :func:`parse_policy`; one built by hand follows the same rules.
+
+    ``rules`` may be given as a list or tuple of :class:`Rule`, and the allow-lists as a list, tuple, set or frozenset of
+    names. They are stored as a tuple and as frozensets. Anything else raises :class:`PolicyFormatError`.
+    """
+
     rules: tuple[Rule, ...]
     allowed_issuers: frozenset[str] | None = None
     allowed_key_ids: frozenset[str] | None = None
     max_age_days: int | None = None
     subject_sha256: str | None = None
+
+    def __post_init__(self) -> None:
+        rules = self.rules
+        if not isinstance(rules, list | tuple) or not 0 < len(rules) <= MAX_RULES:
+            raise PolicyFormatError(
+                f"require must be a non-empty list of at most {MAX_RULES} rules"
+            )
+        if not all(isinstance(rule, Rule) for rule in rules):
+            raise PolicyFormatError("rules must contain only Rule objects")
+        object.__setattr__(self, "rules", tuple(rules))
+        for name in ("allowed_issuers", "allowed_key_ids"):
+            value = getattr(self, name)
+            if value is not None:
+                object.__setattr__(self, name, _names(value, name))
+        age = self.max_age_days
+        if age is not None and (
+            isinstance(age, bool) or not isinstance(age, int) or not 1 <= age <= MAX_AGE_DAYS
+        ):
+            raise PolicyFormatError(f"max_age_days must be an integer 1..{MAX_AGE_DAYS}")
+        if self.subject_sha256 is not None and not _is_hex64(self.subject_sha256):
+            raise PolicyFormatError("subject_sha256 must be 64 lowercase hex characters")
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        """Loading a pickle does not call ``__init__``, so the check runs here."""
+        self.__dict__.update(state)
+        self.__post_init__()
 
 
 @dataclass(frozen=True)
@@ -98,6 +160,8 @@ def _closed(
 ) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise PolicyFormatError(f"{name} must be an object")
+    if not all(isinstance(key, str) for key in value):
+        raise PolicyFormatError(f"{name}: field names must be strings")
     extra = set(value) - required - optional
     if extra:
         raise PolicyFormatError(f"{name}: unknown field(s) {sorted(extra)}")
@@ -113,10 +177,14 @@ def _is_hex64(value: Any) -> bool:
     )
 
 
+def _is_text(value: Any, limit: int) -> bool:
+    return isinstance(value, str) and 0 < len(value) <= limit
+
+
 def _names(value: Any, name: str) -> frozenset[str]:
-    if not isinstance(value, list) or not value or len(value) > MAX_LIST:
+    if not isinstance(value, list | tuple | set | frozenset) or not value or len(value) > MAX_LIST:
         raise PolicyFormatError(f"{name} must be a non-empty list of at most {MAX_LIST} strings")
-    if not all(isinstance(v, str) and 0 < len(v) <= 256 for v in value):
+    if not all(_is_text(v, 256) for v in value):
         raise PolicyFormatError(f"{name} must contain non-empty strings")
     return frozenset(value)
 
@@ -139,44 +207,25 @@ def parse_policy(data: str | bytes | Mapping[str, Any]) -> EvidencePolicy:
     rules: list[Rule] = []
     for raw in raw_rules:
         r = _closed(raw, "rule", _RULE_KEYS, _RULE_OPTIONAL)
-        if r["kind"] not in CLAIM_KINDS:
-            raise PolicyFormatError(f"rule kind must be one of {list(CLAIM_KINDS)}")
-        if not isinstance(r["metric"], str) or not 0 < len(r["metric"]) <= 128:
-            raise PolicyFormatError("rule metric must be a non-empty string")
-        if r["comparison"] not in COMPARISONS:
-            raise PolicyFormatError(f"rule comparison must be one of {list(COMPARISONS)}")
-        thr = r["threshold"]
-        if (
-            isinstance(thr, bool)
-            or not isinstance(thr, int | float)
-            or (isinstance(thr, float) and not math.isfinite(thr))
-        ):
-            raise PolicyFormatError("rule threshold must be a finite number")
-        unit = r.get("unit")
-        if unit is not None and (not isinstance(unit, str) or not 0 < len(unit) <= 128):
-            raise PolicyFormatError("rule unit must be a non-empty string")
-        ds = r.get("dataset_sha256")
-        if ds is not None and not _is_hex64(ds):
-            raise PolicyFormatError("rule dataset_sha256 must be 64 lowercase hex characters")
-        rules.append(Rule(r["metric"], r["comparison"], thr, unit, ds, r["kind"]))
-    age = doc.get("max_age_days")
-    if "max_age_days" in doc and (
-        isinstance(age, bool) or not isinstance(age, int) or not 1 <= age <= MAX_AGE_DAYS
-    ):
-        raise PolicyFormatError(f"max_age_days must be an integer 1..{MAX_AGE_DAYS}")
-    subject = doc.get("subject_sha256")
-    if "subject_sha256" in doc and not _is_hex64(subject):
-        raise PolicyFormatError("subject_sha256 must be 64 lowercase hex characters")
+        rules.append(
+            Rule(
+                metric=r["metric"],
+                comparison=r["comparison"],
+                threshold=r["threshold"],
+                unit=r.get("unit"),
+                dataset_sha256=r.get("dataset_sha256"),
+                kind=r["kind"],
+            )
+        )
+    # In a policy document an optional field is left out, not null. The values themselves are checked by the classes.
+    for name in sorted(_POLICY_OPTIONAL & set(doc)):
+        if doc[name] is None:
+            raise PolicyFormatError(f"{name} must not be null")
+    for name in ("allowed_issuers", "allowed_key_ids"):
+        if name in doc and not isinstance(doc[name], list):
+            raise PolicyFormatError(f"{name} must be a list")
     return EvidencePolicy(
-        rules=tuple(rules),
-        allowed_issuers=_names(doc["allowed_issuers"], "allowed_issuers")
-        if "allowed_issuers" in doc
-        else None,
-        allowed_key_ids=_names(doc["allowed_key_ids"], "allowed_key_ids")
-        if "allowed_key_ids" in doc
-        else None,
-        max_age_days=age,
-        subject_sha256=subject,
+        rules=tuple(rules), **{name: doc[name] for name in _POLICY_OPTIONAL & set(doc)}
     )
 
 
@@ -241,10 +290,10 @@ def _rule_code(index: int, rule: Rule, env: _Evidence) -> str | None:
         named = [c for c in named if input_digest.get(c.get("dataset", "")) == rule.dataset_sha256]
     if not named:
         return f"RULE_{index}_CLAIM_MISSING"
-    if rule.unit is not None:
-        named = [c for c in named if c["unit"] == rule.unit]
-        if not named:
-            return f"RULE_{index}_UNIT_MISMATCH"
+    # A claim in another unit cannot be compared with the threshold. Ignoring it could hide a value that contradicts
+    # the one that passes, so it fails the rule.
+    if rule.unit is not None and any(c["unit"] != rule.unit for c in named):
+        return f"RULE_{index}_UNIT_MISMATCH"
     # Every matching claim must meet the bar: a lower value on another dataset is not hidden by a higher one.
     if not all(_holds(c["value"], rule.comparison, rule.threshold) for c in named):
         return f"RULE_{index}_THRESHOLD_NOT_MET"

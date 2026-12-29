@@ -4,8 +4,8 @@ The plaintext reference ``fairness_oracle``, the depth-budgeted slot circuit ``f
 primitive ``fairness_encrypted`` all raise ``ValueError`` for a group with no members, with the same message. Before
 the decision the encrypted primitive clamped the denominator and returned numbers that were those of a group with zero
 counts, not of the audit's own definition. A disparity between two groups is undefined when one of them is empty, so
-the encrypted path now refuses it too. Zero positives inside a non-empty group is a different case: all paths still
-clamp that denominator the same way.
+the encrypted path now refuses it too. Zero positives inside a non-empty group make a rate undefined, and all paths refuse
+that as well (see test_fairness_undefined.py).
 
 Run it as a script to print what each path does::
 
@@ -88,16 +88,17 @@ def test_the_encrypted_path_checks_before_it_encrypts_anything() -> None:
     assert isinstance(seen.value, ValueError) and "group_b has zero members" in str(seen.value)
 
 
-def test_a_group_with_no_positives_is_still_answered_the_same_on_every_path() -> None:
-    """Out of scope for D4: a non-empty group with no label-positive rows is clamped identically everywhere."""
+def test_a_group_with_no_positives_is_refused_the_same_on_every_path() -> None:
+    """The missing true-positive rate used to be taken as 0 on every path, which reported a breach nobody measured."""
     pytest.importorskip("tenseal")
     y_true = np.array([1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
     group_a = np.array([1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0])
     group_b = np.array([0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0])  # non-empty, zero positives
-    plain = fairness_oracle(y_true, Y_PRED, group_a, group_b)
-    enc = _encrypted(y_true, Y_PRED, group_a, group_b)
-    assert abs(enc.demographic_parity_diff - plain.demographic_parity_diff) < 1e-3
-    assert abs(enc.equal_opportunity_diff - plain.equal_opportunity_diff) < 1e-3
+    for path in (fairness_oracle, fairness_circuit_d6, _encrypted):
+        result = outcome(lambda path=path: path(y_true, Y_PRED, group_a, group_b))
+        assert result.startswith("raises ValueError") and "true_positive_rate:group_b" in result, (
+            path
+        )
 
 
 if __name__ == "__main__":

@@ -14,7 +14,12 @@ import regaudit_fhe as rf
 
 def _sample_envelope() -> rf.AuditEnvelope:
     y = np.array([1.0, 0.0, 1.0, 0.0])
-    report = rf.audit_fairness(y, y, y, 1.0 - y)
+    report = rf.audit_fairness(
+        y,
+        np.array([1.0, 0.0, 1.0, 1.0]),
+        np.array([1.0, 1.0, 0.0, 0.0]),
+        np.array([0.0, 0.0, 1.0, 1.0]),
+    )
     signer = rf.Signer.generate(issuer="acme", key_id="k1")
     return rf.envelope("fairness", report, signer=signer)
 
@@ -164,7 +169,12 @@ def test_parameter_set_field_change_breaks_sha256():
         scaling_factor_bits=40,
     )
     y = np.array([1.0, 0.0, 1.0, 0.0])
-    report = rf.audit_fairness(y, y, y, 1.0 - y)
+    report = rf.audit_fairness(
+        y,
+        np.array([1.0, 0.0, 1.0, 1.0]),
+        np.array([1.0, 1.0, 0.0, 0.0]),
+        np.array([0.0, 0.0, 1.0, 1.0]),
+    )
     env = rf.envelope("fairness", report, signer=signer, parameter_set=params)
     env.parameter_set["poly_modulus_degree"] = 16384
     out = rf.verify_envelope(env)
@@ -183,7 +193,15 @@ def test_parameter_set_hash_mismatch_against_pinned_value():
     )
     y = np.array([1.0, 0.0, 1.0, 0.0])
     env = rf.envelope(
-        "fairness", rf.audit_fairness(y, y, y, 1.0 - y), signer=signer, parameter_set=params
+        "fairness",
+        rf.audit_fairness(
+            y,
+            np.array([1.0, 0.0, 1.0, 1.0]),
+            np.array([1.0, 1.0, 0.0, 0.0]),
+            np.array([0.0, 0.0, 1.0, 1.0]),
+        ),
+        signer=signer,
+        parameter_set=params,
     )
     expected_hash = params.hash()
     different_params = rf.ParameterSet(
@@ -212,7 +230,16 @@ def test_unregistered_issuer_rejected_when_trusted_keys_supplied():
 def test_registered_issuer_accepted_when_trusted_keys_supplied():
     signer = rf.Signer.generate(issuer="acme", key_id="acme-2026-01")
     y = np.array([1.0, 0.0, 1.0, 0.0])
-    env = rf.envelope("fairness", rf.audit_fairness(y, y, y, 1.0 - y), signer=signer)
+    env = rf.envelope(
+        "fairness",
+        rf.audit_fairness(
+            y,
+            np.array([1.0, 0.0, 1.0, 1.0]),
+            np.array([1.0, 1.0, 0.0, 0.0]),
+            np.array([0.0, 0.0, 1.0, 1.0]),
+        ),
+        signer=signer,
+    )
     out = rf.verify_envelope(env, trusted_keys={"acme-2026-01": signer.public_key_pem()})
     assert out.issuer_trusted is True
     assert out.valid is True

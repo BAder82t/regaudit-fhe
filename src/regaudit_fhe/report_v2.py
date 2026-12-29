@@ -31,12 +31,17 @@ import re
 import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from dataclasses import fields as dataclass_fields
 from datetime import datetime, timezone
 from typing import Any
 
+import numpy as np
+
 from ._keys import spki_fingerprint
+from ._messages import shorten
 from ._time import parse_rfc3339
 from .canonical import (
+    MAX_INPUT_BYTES,
     CanonicalError,
     canonical_bytes,
     check_value,
@@ -51,8 +56,8 @@ from .reports import (
     ParameterSet,
     _to_jsonable,
     parameter_set_to_sign,
-    report_to_dict,
     sha256_hex,
+    signable_result,
 )
 from .schemas import PRIMITIVES, STATEMENT_PRIMITIVES
 
@@ -96,11 +101,11 @@ class EnvelopeFormatError(ValueError):
     """The envelope does not conform to its declared format.
 
     ``code`` is one of ``BAD_SCHEMA``, ``UNKNOWN_FIELD``, ``MISSING_FIELD``,
-    ``BAD_TYPE`` or ``BAD_VALUE``.
+    ``BAD_TYPE`` or ``BAD_VALUE``. The message is bounded in length.
     """
 
     def __init__(self, code: str, message: str) -> None:
-        super().__init__(f"{code}: {message}")
+        super().__init__(shorten(f"{code}: {message}"))
         self.code = code
 
 
@@ -517,7 +522,7 @@ def envelope_v2(
         "parameter_set": params.to_dict(),
         "parameter_set_hash": params.hash(),
         "regulations": regs,
-        "result": report_to_dict(report),
+        "result": signable_result(primitive, report),
         "input_commitments": [dict(c) for c in (input_commitments or [])],
         "depth_budget": {"declared": 6, "consumed": int(depth_consumed)},
         "issued_at": when,
@@ -604,6 +609,8 @@ def parse_envelope(data: Mapping[str, Any] | str | bytes) -> AuditEnvelope | Aud
             return env
         except (KeyError, TypeError, ValueError) as exc:
             raise EnvelopeFormatError("BAD_VALUE", f"malformed v1 envelope: {exc}") from exc
+    if not isinstance(schema, str):  # not quoted: Python refuses to print a very long integer
+        raise EnvelopeFormatError("BAD_SCHEMA", "envelope schema must be a string")
     raise EnvelopeFormatError("BAD_SCHEMA", f"unknown envelope schema {schema!r}")
 
 
@@ -644,30 +651,141 @@ _V1_RECEIPT_KEYS = frozenset(
 )
 _V1_TIMESTAMP_KEYS = frozenset({"issuer", "token_b64", "issued_at"})
 _PLAIN_JSON_MAX_DEPTH = 64
+# For a report given as Python objects. Well above the limit for text, so it only stops values no real report has.
+_PLAIN_JSON_MAX_SIZE = 4 * MAX_INPUT_BYTES
 
 
-def _assert_plain_json(value: Any, depth: int = 0) -> None:
-    """Refuse anything that is not exactly what ``json.loads`` of finite JSON produces."""
+def _assert_plain_json(value: Any, known: dict[int, tuple[int, int]] | None = None) -> None:
+    """Refuse anything that is not exactly what ``json.loads`` of finite JSON produces, or that is too large as JSON.
+
+    A Python list or dict can hold the same object in many places, so a few lines of code can make a value whose JSON
+    text would be astronomically long. Each container is therefore walked once, and its size counts every time it is used.
+    Pass the same ``known`` for several values of one report, so that what they share is walked once for all of them.
+    """
+    _measure_plain_json(value, 0, {} if known is None else known)
+
+
+def _digits(value: int) -> int:
+    """A lower bound on the decimal digits of ``value``, without converting it."""
+    return max(value.bit_length() - 1, 0) * 3 // 10 + 1
+
+
+def assert_object_size(env: Any) -> None:
+    """Refuse a report object that holds anything but plain values, or whose fields are too large as JSON.
+
+    Runs before anything copies or serialises the fields. Unlike :func:`_assert_plain_json` this does not judge depth, and
+    it also takes what ``to_dict`` converts: a tuple, a numpy number or a numeric numpy array. Every other type is refused
+    by name rather than measured, because each has its own way to be small in memory and huge when it is read.
+    """
+    try:
+        _measure_size([getattr(env, f.name) for f in dataclass_fields(env)], {})
+    except (
+        AttributeError,
+        RecursionError,
+    ) as exc:  # a missing field, or a value that contains itself
+        raise EnvelopeFormatError(
+            "BAD_TYPE", f"not a readable report: {type(exc).__name__}"
+        ) from exc
+
+
+def _measure_size(value: Any, known: dict[int, int]) -> int:
+    """A lower bound on the length of ``value`` as JSON text, walking each container once.
+
+    ``known`` maps the ``id`` of a container to its size. The report keeps every container alive, so an ``id`` is not
+    reused during the walk.
+    """
+    if isinstance(value, str | bytes):
+        return len(value) + 2
+    if value is None or isinstance(value, bool | np.bool_):
+        return 4
+    if isinstance(value, int):
+        return _digits(value)
+    if isinstance(value, float | np.floating):
+        return 3  # at least "0.0"
+    if isinstance(value, np.integer):
+        return 1
+    if type(value) is np.ndarray and value.dtype.kind in "biuf":
+        return _measure_array(value.shape, {"b": 4, "f": 3}.get(value.dtype.kind, 1))
+    items: Iterable[Any]
+    if isinstance(value, dict):
+        items = (part for pair in dict.items(value) for part in pair)
+    elif isinstance(value, list | tuple):
+        items = value
+    else:
+        raise EnvelopeFormatError(
+            "BAD_TYPE", f"report contains a non-JSON value ({type(value).__name__})"
+        )
+    if id(value) in known:
+        return known[id(value)]
+    size = 1  # the brackets, less the separator that the last item does not have
+    for item in items:
+        size = _bounded(size + _measure_size(item, known) + 1)
+    known[id(value)] = size
+    return size
+
+
+def _measure_array(shape: tuple[int, ...], item: int) -> int:
+    """The same for a numeric array whose elements take at least ``item`` characters.
+
+    ``tolist`` makes a list for every row of every dimension, also when all of them are empty.
+    """
+    if not shape:
+        return item  # one number, not a list
+    size, count = 0, 1
+    for length in shape:
+        size = _bounded(size + count)
+        count *= length
+    return _bounded(size + (item + 1) * count)
+
+
+def _bounded(size: int) -> int:
+    if size > _PLAIN_JSON_MAX_SIZE:
+        raise EnvelopeFormatError("BAD_VALUE", "report is too large")
+    return size
+
+
+def _measure_plain_json(
+    value: Any, depth: int, known: dict[int, tuple[int, int]]
+) -> tuple[int, int]:
+    """The height of ``value`` and a lower bound on its length as JSON text.
+
+    ``known`` maps the ``id`` of each container already walked to its result. The caller's value keeps every container
+    alive, so an ``id`` is not reused during the walk.
+    """
     if depth > _PLAIN_JSON_MAX_DEPTH:
         raise EnvelopeFormatError("BAD_VALUE", "report is nested too deeply")
     kind = type(value)
-    if value is None or kind in (bool, str, int):
-        return
+    if kind is str:
+        return 0, len(value) + 2
+    if value is None or kind is bool:
+        return 0, 1
+    if kind is int:
+        return 0, _digits(value)
     if kind is float:
         if math.isnan(value) or math.isinf(value):
             raise EnvelopeFormatError("BAD_VALUE", "report contains a non-finite number")
-        return
-    if kind is list:
-        for item in value:
-            _assert_plain_json(item, depth + 1)
-        return
+        return 0, 1
+    if kind is not list and kind is not dict:
+        raise EnvelopeFormatError("BAD_TYPE", f"report contains a non-JSON value ({kind.__name__})")
+    if id(value) in known:
+        height, size = known[id(value)]
+        if depth + height > _PLAIN_JSON_MAX_DEPTH:
+            raise EnvelopeFormatError("BAD_VALUE", "report is nested too deeply")
+        return height, size
+    height, size = 0, 1
     if kind is dict:
-        for key, item in value.items():
+        for key in value:
             if type(key) is not str:
                 raise EnvelopeFormatError("BAD_TYPE", "report contains a non-string object key")
-            _assert_plain_json(item, depth + 1)
-        return
-    raise EnvelopeFormatError("BAD_TYPE", f"report contains a non-JSON value ({kind.__name__})")
+            size += len(key) + 3
+    for item in value.values() if kind is dict else value:
+        item_height, item_size = _measure_plain_json(item, depth + 1, known)
+        height = max(height, item_height + 1)
+        size += item_size + 1
+        if size > _PLAIN_JSON_MAX_SIZE:
+            raise EnvelopeFormatError("BAD_VALUE", "report is too large")
+    known[id(value)] = (height, size)
+    return height, size
 
 
 def _require_strict_v1_shape(data: Mapping[str, Any]) -> None:
