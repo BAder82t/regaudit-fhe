@@ -5669,7 +5669,8 @@
     "test_required_fails_closed": "fba063781fa51841d34dcb1eeee93abbdcc9fa0645f5c07bc31cca9cea4afb26",
     "test_the_evidence_section_appears_only_when_asked_for": "f88122ed49194e9ff359f7a76e81cd4495170223d90c84d6a2d6c16dda53cb3f",
     "test_the_evidence_section_discloses_the_governance_limit": "b252f2d3f5bed5625abbc370df04b7a7ac1d1ee39711ae1c2b3df991adda49f9",
-    "test_the_floor_survives_a_new_context_and_a_ceremony_unless_reset_explicitly": "53ade0a9a2a24feb758fe042f6af07123d35005b466b6b695591da1b57cd1d52"
+    "test_the_floor_survives_a_new_context_and_a_ceremony_unless_reset_explicitly": "53ade0a9a2a24feb758fe042f6af07123d35005b466b6b695591da1b57cd1d52",
+    "test_the_storage_warning_survives_a_listed_action": "9c84c7e82e70a6a623d410d9de99ef1f2ae709dbbe79a4a6e53e7963157e1fec"
    },
    "ids": [
     "test_a_listed_key_is_refused_with_a_valid_signature",
@@ -5698,7 +5699,8 @@
     "test_required_fails_closed[stale-REVOCATION_DATA_STALE]",
     "test_the_evidence_section_appears_only_when_asked_for",
     "test_the_evidence_section_discloses_the_governance_limit",
-    "test_the_floor_survives_a_new_context_and_a_ceremony_unless_reset_explicitly"
+    "test_the_floor_survives_a_new_context_and_a_ceremony_unless_reset_explicitly",
+    "test_the_storage_warning_survives_a_listed_action"
    ],
    "tier": "security"
   },
@@ -6170,7 +6172,7 @@
     "test_an_incomplete_set_of_settings_is_refused": "1a08f6883d03514646c05d6c5e55eaeb7bba2a8f3f5d688139c39f4dff029b0a",
     "test_an_optional_setting_alone_is_refused": "abd77ef75643f2fb87435774e5fc3b013f6bfc5bbf8deb34604dbc10acda2b77",
     "test_development_mode_is_refused": "e550bf5f45fc8d1323c56d86fecff6e0f4ab9f093dcee6884df2559464e82350",
-    "test_keys_and_inputs_stay_out_of_logs_and_answers": "62357679a9d08d7d879e1c1abc90b12506d4bc70d9adfa4f09e8f49e9ce2010a",
+    "test_keys_and_inputs_stay_out_of_logs_and_answers": "39483a46394ca5b17ad668ff0904e2157b93fe4093bca00eb83c8fcb65a0fcf1",
     "test_only_the_public_key_gets_into_a_report": "0f3e40e276a9d4879839c49daeff630799afd97bdf2807bcff656034ed0afefe",
     "test_signing_fields_without_a_signer_are_refused": "2f569e2fc5a538c07c814d2e4504d32ba93cecda303acbdd9a6cbdd77227a691",
     "test_signing_needs_its_own_permission": "86f1c71a486ab403cd0d5a7494a86e509a08594707cc98a5b81a5b1dc5fc284d",

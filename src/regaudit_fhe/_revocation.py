@@ -606,7 +606,7 @@ def apply_entries(store: TrustStore, listed: list[dict[str, Any]]) -> TrustStore
     payload: dict[str, Any] = {"entries": entries}
     if store.as_of is not None:
         payload["as_of"] = _z(store.as_of)
-    return TrustStore.from_dict(payload)
+    return replace(TrustStore.from_dict(payload), storage_problem=store.storage_problem)
 
 
 # ----------------------------------------------------------------------------- authority: enrollment, routine transition, recovery

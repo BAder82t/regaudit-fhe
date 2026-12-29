@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 
@@ -129,6 +130,21 @@ def test_a_listed_key_is_refused_with_a_valid_signature(world):
     d = decide(world)
     assert d.result.integrity_valid and not d.result.accepted
     assert "KEY_COMPROMISED_NO_CHRONOLOGY" in d.result.blocking_reasons
+
+
+def test_the_storage_warning_survives_a_listed_action(world):
+    """Only ``development`` gets this far with such a store. The gate rebuilds the store when a list names one of its keys."""
+    fs, pin, _ = world
+    ingest(world, W.signed(1, [W.entry(W.new, "retired", R)]))
+    unsafe = replace(STORE, storage_problem="others can write to it")
+    ctx = gate.RevocationContext(gate.MODE_REQUIRED, fs, {W.issuer: pin})
+    pol = VerificationPolicy(trust_store=unsafe, now=lambda: NOW, profile="development")
+    assert "TRUST_STORE_STORAGE_UNSAFE" in verify(report(), pol).reasons
+    d = gate.verify_with_revocation(report(), pol, ctx)
+    assert d.result.accepted and "TRUST_STORE_STORAGE_UNSAFE" in d.result.reasons
+    strict = {"max_age": timedelta(days=90), "verifier_id": "reg", "replay_mode": "check"}
+    with pytest.raises(PolicyError):
+        VerificationPolicy(trust_store=unsafe, now=lambda: NOW, profile="confidential", **strict)
 
 
 def test_advisory_tightens_and_does_not_fail_closed(world):

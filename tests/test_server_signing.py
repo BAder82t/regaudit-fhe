@@ -625,7 +625,9 @@ def test_keys_and_inputs_stay_out_of_logs_and_answers(env, box, signer, capfd):
     env.setenv("REGAUDIT_FHE_SIGNING_KEY_PASSPHRASE_FILE", str(_private(box / "pass", PASSPHRASE)))
     config = load_config_from_env()
     client = _client(config)
-    signed = _audit(client).json()
+    # Digits that no duration, time or random id in a log line can contain by chance: a request once took "0.25" ms.
+    secret_input = 0.250718281828459
+    signed = _audit(client, body={**DRIFT, "q": [secret_input, 0.25, 0.5]}).json()
     answers = [client.get(p).text for p in ("/healthz", "/readyz", "/version", "/openapi.json")]
     answers += [
         _audit(client, "run").text,
@@ -645,7 +647,7 @@ def test_keys_and_inputs_stay_out_of_logs_and_answers(env, box, signer, capfd):
     assert record["envelope_digest"] == signed["receipt"]["sha256"]
     assert (record["primitive"], record["signing_key_id"]) == ("drift", "srv-1")
     assert record["key_id"] not in ("both", "srv-1") and record["request_gone"] is False
-    assert "0.25" not in log
+    assert str(secret_input) not in log and "718281828" not in log
 
 
 @pytest.mark.parametrize("encrypted", [False, True])
