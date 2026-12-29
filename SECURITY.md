@@ -4,8 +4,8 @@
 
 | Version | Status |
 | --- | --- |
-| `0.2.2` | Latest release; receives security updates. |
-| `0.2.1`, `0.2.0`, `0.1.1`, `0.1.0` | Still on PyPI, not yanked; not supported. Upgrade to the latest release. |
+| `0.2.3` | Latest release; receives security updates. |
+| `0.2.2`, `0.2.1`, `0.2.0`, `0.1.1`, `0.1.0` | Still on PyPI, not yanked; not supported. Upgrade to the latest release. |
 
 Only the latest release receives security updates. See `CHANGELOG.md` and
 `docs/releases/` for what each release contains and its known limitations. These
@@ -16,6 +16,12 @@ The release records for `0.1.1` and `0.2.0` use wording about review ("waived") 
 [erratum](docs/releases/ERRATUM_2026-11-19_REVIEW_WAIVER_WORDING.md) explains what that wording does and does not
 mean. The records themselves are unchanged.
 
+## Fixed in 0.2.3
+
+Wrong concordance and fairness results, and security gaps, in 0.2.2 and earlier are described in
+[docs/advisories/wrong-results-and-limits-0.2.2.md](docs/advisories/wrong-results-and-limits-0.2.2.md). It also lists
+smaller problems that 0.2.3 still has. Upgrade to 0.2.3 and compute concordance results again.
+
 ## Fixed in 0.2.2
 
 Server resource limits, and a way around a parameter-set pin, in 0.2.1 and earlier are described in
@@ -24,7 +30,7 @@ Upgrade to 0.2.2.
 
 ## Known limitations
 
-The four advisories below were written for 0.2.1. **They also apply to 0.2.2**, which does not change this behaviour.
+The four advisories below were written for 0.2.1. **They also apply to 0.2.2 and 0.2.3**, which do not change this behaviour.
 
 The issuer attribution limitation in v0.2.1 is described in
 [docs/advisories/issuer-attribution-0.2.1.md](docs/advisories/issuer-attribution-0.2.1.md).
