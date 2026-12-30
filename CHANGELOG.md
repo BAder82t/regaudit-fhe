@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 — release candidate 5, frozen 2026-12-26 for outside review; not published
+## 0.3.0 — release candidate 5, frozen 2026-12-26 for outside review; not published; replaced by candidate 6
 
 AI-assisted engineering work; not an audit and no production assurance. Report formats, signed fields and
 canonicalisation are unchanged, apart from the additive `ai_run` primitive under Added. Two default signed values change, and the

@@ -1,5 +1,10 @@
 # regaudit-fhe
 
+> **This branch is replaced by release candidate 6.** Do not review or use candidate 5: it has known problems, among them wrong concordance
+> and fairness results. Use [`release/0.3.0-rc6`](https://github.com/BAder82t/regaudit-fhe/tree/release/0.3.0-rc6) and
+> [its review brief](https://github.com/BAder82t/regaudit-fhe/blob/master/docs/releases/REVIEW_BRIEF_0.3.0.md). Neither candidate is released.
+> Candidate 5 as it was frozen is commit `e0c26e268161dabc3485d3a17cf580264a901225`.
+
 Signed, checkable evidence for AI audits: run fairness, drift and other checks on a model, sign the result, and let a reviewer verify it against keys they chose.
 
 [![ci](https://github.com/BAder82t/regaudit-fhe/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/BAder82t/regaudit-fhe/actions/workflows/ci.yml)
