@@ -23,7 +23,8 @@ The 0.3.0 release candidates up to candidate 5 also have problems 1 to 5. They w
 | 6. Older functions accept a retired or compromised key | 0.1.0 to 0.2.2 | you pass `TrustStore.as_legacy_dict()` to them | that private key | Medium |
 | 7. `verify_envelope` accepts too much | 0.1.0 to 0.2.2 | you use `verify_envelope` or `verify_envelope_or_raise` | a key you enrolled | Low |
 
-I tested every version that is on PyPI and not yanked, and 0.0.8. The other 0.0.x versions are yanked and were not tested.
+I tested every version that was on PyPI and not yanked at the time, and 0.0.8. The other 0.0.x versions were already yanked and were not tested. Since
+30 December 2026 all versions before 0.2.3 are yanked.
 
 ## Details
 
