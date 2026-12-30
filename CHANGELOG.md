@@ -67,6 +67,9 @@
   requests and read no answer could block it, health checks included, without a key. All published versions have this problem.
 - **The development mode refuses requests from web pages of other hosts.** It has no authentication, so any page open in a browser on that machine could run audits.
 - **A `report.v1` that names `ai_run` is refused** with `PRIMITIVE_NOT_ALLOWED`. Nothing checked its content. This library never issues one.
+- **The experimental revocation check keeps the storage warning.** Under `development`, `verify` notes `TRUST_STORE_STORAGE_UNSAFE` if
+  another account could have changed the trust store. The note was missing when a revocation list named one of its keys. Strict profiles
+  refuse such a store before that.
 - **The encrypted functions refuse what the plaintext ones refuse**, such as labels other than 0 and 1. Drift, encrypted or not,
   refuses a histogram with negative or no mass, and audit inputs must be one-dimensional.
 

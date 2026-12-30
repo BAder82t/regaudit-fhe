@@ -90,7 +90,7 @@ SECURITY_GATE_MODULES: dict[str, dict[str, object]] = {
     "tests/test_revocation_cli_store_exit_codes.py": {"min_tests": 55, "why": "revocation"},
     "tests/test_revocation_file_store.py": {"min_tests": 20, "why": "revocation"},
     "tests/test_revocation_hostile_sequences.py": {"min_tests": 59, "why": "revocation"},
-    "tests/test_revocation_public_gate.py": {"min_tests": 27, "why": "revocation"},
+    "tests/test_revocation_public_gate.py": {"min_tests": 28, "why": "revocation"},
     "tests/test_revocation_tooling_and_cli.py": {"min_tests": 30, "why": "revocation"},
     # parser and input limits (bounded input, no signing of garbage)
     "tests/test_input_limit_bypass.py": {"min_tests": 68, "why": "parser and input limits"},
