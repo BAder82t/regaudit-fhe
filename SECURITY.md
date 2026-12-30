@@ -5,7 +5,7 @@
 | Version | Status |
 | --- | --- |
 | `0.2.3` | Latest release; receives security updates. |
-| `0.2.2`, `0.2.1`, `0.2.0`, `0.1.1`, `0.1.0` | Still on PyPI, not yanked; not supported. Upgrade to the latest release. |
+| `0.2.2` and earlier | Yanked on PyPI; not supported. These versions can report [wrong results](docs/advisories/wrong-results-and-limits-0.2.2.md). Upgrade to the latest release. |
 
 Only the latest release receives security updates. See `CHANGELOG.md` and
 `docs/releases/` for what each release contains and its known limitations. These
