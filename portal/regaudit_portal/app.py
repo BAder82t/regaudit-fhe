@@ -58,7 +58,7 @@ _STATIC_FILES = {
     "app.css": (_STATIC / "app.css", "text/css"),
     "setup.js": (_STATIC / "setup.js", "text/javascript"),
     "plan.js": (_STATIC / "plan.js", "text/javascript"),
-    "vaultbytes-mark.svg": (_STATIC / "vaultbytes-mark.svg", "image/svg+xml"),
+    "vaultbytes-logo.png": (_STATIC / "vaultbytes-logo.png", "image/png"),
 }
 # The three typefaces the pages use, as files of this package. Nothing else in the folder can be asked for.
 _FONT_FILES = {

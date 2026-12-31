@@ -29,7 +29,6 @@ _STYLE = (
     ".bar .wrap{display:flex;align-items:center;min-height:64px}"
     ".logo{display:inline-flex;align-items:center;gap:8px;"
     "font:700 24px/1 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:1px}"
-    ".logo svg{width:40px;height:40px}"
     "main{flex:1 0 auto;width:100%;max-width:924px;margin:0 auto;padding:32px 32px 64px}"
     "h1{margin:0 0 8px;font:700 clamp(32px,5vw,48px)/1.2 system-ui,-apple-system,'Segoe UI',sans-serif;"
     "letter-spacing:-.02em}"
@@ -46,21 +45,12 @@ _STYLE = (
     ".logo{font-size:20px}h1{font-size:32px}}"
 )
 _STYLE_HASH = base64.b64encode(hashlib.sha256(_STYLE.encode("utf-8")).digest()).decode("ascii")
-# The VaultBytes mark, drawn here so the page needs no file of any kind.
-_MARK = (
-    '<svg viewBox="0 0 32 32" width="40" height="40" fill="none" aria-hidden="true" focusable="false">'
-    '<rect width="32" height="32" fill="#fff"/>'
-    '<rect x="4" y="4" width="24" height="24" stroke="#06f" stroke-width="2"/>'
-    '<rect x="8" y="8" width="16" height="16" stroke="#06f" stroke-width="2"/>'
-    '<circle cx="16" cy="16" r="4" fill="#06f"/>'
-    '<path d="M16 0v4M16 28v4M0 16h4M28 16h4" stroke="#06f" stroke-width="2"/></svg>'
-)
 PAGE = (
     '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n'
     '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
     "<title>Evidence Verification Portal</title>\n"
     f"<style>{_STYLE}</style>\n</head>\n<body>\n"
-    f'<header class="bar"><div class="wrap"><span class="logo">{_MARK}VaultBytes</span></div></header>\n'
+    f'<header class="bar"><div class="wrap"><span class="logo">VaultBytes</span></div></header>\n'
     "<main>\n"
     "<h1>Evidence Verification Portal</h1>\n"
     '<div class="rule"></div>\n'

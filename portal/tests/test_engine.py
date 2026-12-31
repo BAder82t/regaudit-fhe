@@ -440,7 +440,7 @@ def test_nothing_describes_a_verdict_shown_from_an_unrecognised_engine():
     text = "\n".join(
         p.read_text()
         for p in [*package.glob("*.py"), *(package / "static").glob("*")]
-        if p.is_file()
+        if p.is_file() and p.suffix != ".png"  # the logo is a picture, not text
     )
     for gone in (
         "ENGINE_NOT_PUBLISHED_RELEASE",

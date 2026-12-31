@@ -205,10 +205,12 @@ def main(app_path: str) -> int:
         and body[:4] == b"wOF2",
         f"{code} {headers.get('content-type')}",
     )
-    code, headers, body = call_full(url + "static/vaultbytes-mark.svg", port)
+    code, headers, body = call_full(url + "static/vaultbytes-logo.png", port)
     check(
-        "the VaultBytes mark is served",
-        code == 200 and headers.get("content-type", "").startswith("image/svg+xml"),
+        "the VaultBytes logo is served",
+        code == 200
+        and headers.get("content-type", "").startswith("image/png")
+        and body[:8] == b"\x89PNG\r\n\x1a\n",
         str(code),
     )
     commands = json.loads(call(url + "api/setup", port=port)[1]).get("commands", {})

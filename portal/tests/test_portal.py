@@ -493,7 +493,7 @@ def test_the_page_carries_a_strict_content_policy(client):
 
 
 def test_only_the_listed_static_files_can_be_read(client):
-    for name in ("app.js", "app.css", "setup.js", "vaultbytes-mark.svg"):
+    for name in ("app.js", "app.css", "setup.js", "vaultbytes-logo.png"):
         assert client.get(f"/static/{name}").status_code == 200
     for name in ("index.html", "setup.html", "..%2Fconfig.py", "%2e%2e%2fapp.py", "fonts"):
         assert client.get(f"/static/{name}").status_code == 404

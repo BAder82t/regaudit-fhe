@@ -166,7 +166,7 @@ a:focus-visible, button:focus-visible, summary:focus-visible, #drop:focus-within
   text-decoration: none;
 }
 .logo:hover { color: var(--color-accent); }
-.logo-icon { width: 40px; height: 40px; }
+.logo-icon { width: 40px; height: 40px; object-fit: contain; }
 .nav-menu { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--spacing-xs); margin: 0; list-style: none; }
 .nav-menu li { margin: 0; }
 .nav-menu a {

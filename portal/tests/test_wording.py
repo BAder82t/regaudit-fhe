@@ -11,7 +11,7 @@ _TEXT_FILES = [
     *(
         p
         for p in (Path(__file__).parents[1] / "regaudit_portal" / "static").glob("*")
-        if p.is_file()
+        if p.is_file() and p.suffix != ".png"  # the logo is a picture, not text
     ),
     *(Path(__file__).parents[1] / "regaudit_portal").glob("*.py"),
     Path(__file__).parents[1] / "README.md",

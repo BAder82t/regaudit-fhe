@@ -44,7 +44,7 @@ LOCAL_LINKS = {
     "/static/setup.js",
     "/static/plan.js",
 }
-MARK = "/static/vaultbytes-mark.svg"
+LOGO = "/static/vaultbytes-logo.png"
 
 
 def written(*names: str) -> dict[str, str]:
@@ -57,7 +57,7 @@ def pages() -> dict[str, str]:
 
 def assets() -> dict[str, str]:
     """Every text file the pages are made of."""
-    return written(*PAGES, "app.css", "app.js", "setup.js", "plan.js", "vaultbytes-mark.svg")
+    return written(*PAGES, "app.css", "app.js", "setup.js", "plan.js")
 
 
 # ----------------------------------------------------------------------------- nothing is fetched from outside
@@ -93,7 +93,7 @@ def test_nothing_the_pages_are_made_of_names_another_computer():
 def test_the_only_things_a_page_loads_are_its_own_files():
     for name, text in pages().items():
         loaded = set(re.findall(r'(?:src|href)="([^"]+)"', text))
-        assert loaded <= LOCAL_LINKS | {MARK, "#main"}, (name, loaded - LOCAL_LINKS)
+        assert loaded <= LOCAL_LINKS | {LOGO, "#main"}, (name, loaded - LOCAL_LINKS)
         for tag in re.findall(r"<link [^>]*>", text):
             assert 'href="/static/' in tag, (name, tag)
         for tag in re.findall(r"<script [^>]*>", text):
@@ -160,12 +160,12 @@ def test_each_font_is_served_as_woff2_under_the_strict_policy(client):
             assert head.headers[header] == got.headers[header], (name, header)
 
 
-def test_the_mark_is_served_as_an_svg_image(client):
-    got = client.get(MARK)
-    assert got.status_code == 200 and got.headers["content-type"] == "image/svg+xml"
-    assert got.content == (STATIC / "vaultbytes-mark.svg").read_bytes()
+def test_the_logo_is_served_as_a_png_image(client):
+    got = client.get(LOGO)
+    assert got.status_code == 200 and got.headers["content-type"] == "image/png"
+    assert got.content == (STATIC / "vaultbytes-logo.png").read_bytes()
+    assert got.content[:8] == b"\x89PNG\r\n\x1a\n"
     assert "img-src 'self'" in got.headers["content-security-policy"]
-    assert b"<script" not in got.content and b"href" not in got.content
 
 
 def test_the_content_policy_allows_fonts_from_this_portal_and_nothing_else_from_anywhere(client):
@@ -197,7 +197,7 @@ def test_the_content_policy_allows_fonts_from_this_portal_and_nothing_else_from_
         "/static/fonts/inter-latin-wght-normal.woff2;x",
         "/static/..%2Ffonts/inter-latin-wght-normal.woff2",
         "/static/inter-latin-wght-normal.woff2",
-        "/static/fonts/vaultbytes-mark.svg",
+        "/static/fonts/vaultbytes-logo.png",
     ],
 )
 def test_nothing_but_the_three_fonts_can_be_read_from_the_fonts_folder(client, path):
@@ -213,7 +213,7 @@ def test_the_list_of_fonts_in_the_code_is_the_fonts_in_the_folder():
         "app.css",
         "setup.js",
         "plan.js",
-        "vaultbytes-mark.svg",
+        "vaultbytes-logo.png",
     }
     for place in (
         *portal_app._FONT_FILES.values(),
@@ -264,7 +264,7 @@ def test_an_installed_copy_holds_the_fonts_the_licences_and_the_mark():
         pytest.skip("an editable install lists no files")
     for name in (*FONT_NAMES, *LICENCES, "FONTS.md"):
         assert f"regaudit_portal/static/fonts/{name}" in held, name
-    assert "regaudit_portal/static/vaultbytes-mark.svg" in held
+    assert "regaudit_portal/static/vaultbytes-logo.png" in held
 
 
 # ----------------------------------------------------------------------------- landmarks, skip link, focus and size
@@ -280,10 +280,10 @@ def test_each_page_has_its_landmarks_a_skip_link_and_one_main_heading(name):
     assert '<main id="main">' in text and text.count("<main") == 1
     assert text.count("<h1>") == 1 and "<h1>Evidence Verification Portal</h1>" in text
     assert '<nav aria-label="Portal">' in text and "<footer" in text
-    assert f'rel="icon" type="image/svg+xml" href="{MARK}"' in text
+    assert f'rel="icon" type="image/png" href="{LOGO}"' in text
     assert text.count('aria-current="page"') == 1
     assert f'<a href="{PAGES[name]}" aria-current="page">' in text
-    assert '<img class="logo-icon" src="/static/vaultbytes-mark.svg" alt="" ' in text
+    assert f'<img class="logo-icon" src="{LOGO}" alt="" ' in text
     assert "&copy; 2026 VaultBytes Innovations Ltd." in text
     assert 'class="title-underline"' in text
 
@@ -479,7 +479,8 @@ def test_the_unavailable_page_has_the_look_and_loads_nothing(fallback_page):
     assert "url(" not in style and "@import" not in style and "//" not in style
     for stack in ("system-ui", "ui-monospace", "sans-serif"):
         assert stack in style, stack
-    assert "<svg " in text and "xmlns" not in text and 'aria-hidden="true"' in text
+    # The VaultBytes logo is a picture, and this page loads no file, so it shows the name alone; no redrawn mark.
+    assert "<svg" not in text and '<span class="logo">VaultBytes</span>' in text
     assert '<header class="bar">' in text and "<main>" in text and "<footer>" in text
     assert "VaultBytes" in text and "&copy; 2026 VaultBytes Innovations Ltd." in text
     assert 'class="rule"' in text
