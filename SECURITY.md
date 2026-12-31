@@ -48,7 +48,11 @@ These two storage permission issues have mitigations in their advisories. No pat
 
 ## Reporting a vulnerability
 
-Email **b@vaultbytes.com** with the subject line `regaudit-fhe security`.
+Report it privately in one of two ways. Please do not open a public issue or pull request for it.
+
+- On GitHub, use [Report a vulnerability](https://github.com/BAder82t/regaudit-fhe/security/advisories/new).
+- Email **b@vaultbytes.com** with the subject line `regaudit-fhe security`.
+
 Please include:
 
 - a description of the vulnerability,
